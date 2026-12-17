@@ -545,6 +545,23 @@ void run_jianpin_sentence_tests(const std::filesystem::path &data_directory)
         require(session.select_candidate(0).commit == "俄文翻译成中文" && session.preedit().empty(),
                 "A mixed sentence must consume the typed keys once.");
     }
+    {
+        QuanpinDictionary dictionary((directory / "msime.db").u8string(), paths);
+        dictionary.set_sentence_association(association);
+        const auto first = dictionary.query("ewenfanyiczwen");
+        require(!first.empty() && first.front().word == "俄文翻译成中文", "Expected a mixed sentence before edits.");
+        {
+            Database database(directory / "msime.db");
+            database.execute("UPDATE tbl_2_e SET value='俄闻' WHERE value='俄文';");
+        }
+        dictionary.reset_cache();
+        const auto updated = dictionary.query("ewenfanyiczwen");
+        require(!updated.empty() && updated.front().word == "俄闻翻译成中文",
+                "Stale mixed prefix after dictionary edit.");
+        dictionary.set_sentence_association({});
+        const auto off = dictionary.query("ewenfanyiczwen");
+        require(!off.empty() && !off.front().sentence_association, "Disabled model reused a mixed sentence.");
+    }
     for (const unsigned mask : {0u, quanpin::kAutocorrectTransposition | quanpin::kAutocorrectNeighbor})
     {
         session.reset_state();

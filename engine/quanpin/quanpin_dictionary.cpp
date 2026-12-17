@@ -1092,6 +1092,17 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
             };
             lattice_options.collocation_weight = sentence_association_.collocation_weight;
         }
+        if (jianpin_segments)
+        {
+            lattice_options.prefix_cache = &jianpin_prefix_;
+            if (has_collocation && language_model_ && language_model_->valid())
+            {
+                // 简拼的同码词更多。把预算从重复的前文路径移给词段，降低字级搭配对读音的干扰。
+                lattice_options.beam = 24;
+                lattice_options.span_limit = 40;
+                lattice_options.collocation_weight *= 0.3;
+            }
+        }
         if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
         {
             quanpin::merge_lattice_candidates(
@@ -2499,6 +2510,7 @@ std::string QuanpinDictionary::search_sentence_from_ime_engine(const std::string
 
 void QuanpinDictionary::reset_state()
 {
+    jianpin_prefix_ = {};
     pinyin_sequence_.clear();
     pinyin_segmentation_.clear();
     fault_preedit_with_cases_.clear();
@@ -2514,6 +2526,7 @@ void QuanpinDictionary::reset_cache()
     prefix_miss_cache_.clear();
     lattice_best_path_cache_.clear();
     lattice_span_cache_.clear();
+    jianpin_prefix_ = {};
     prefix_completion_cache_.clear();
     latin_words_stale_ = true;
 }
@@ -3035,6 +3048,7 @@ std::shared_ptr<const quanpin::LatinWords> QuanpinDictionary::latin_words()
     // 这里清不会撞上正在用的条目。
     if (latin_words_ && refreshed != latin_words_)
     {
+        jianpin_prefix_ = {};
         lattice_span_cache_.clear();
         lattice_best_path_cache_.clear();
     }

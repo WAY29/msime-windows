@@ -331,6 +331,48 @@ int run_test()
         }
     }
 
+    {
+        // 同一前缀延长、退格、改字。句尾单独加分，且有跨越复用边界的双字词。
+        quanpin::LatticePrefixCache cache;
+        quanpin::WordLatticeOptions options;
+        options.beam = 3;
+        options.collocation_weight = 1;
+        options.collocation_scorer = [](std::string_view prev, std::string_view word, bool rear) {
+            return (rear && word == "好" ? 10.0 : 0.0) + (prev == "你好" ? 3.0 : 0.0);
+        };
+        const std::unordered_map<std::string, std::vector<quanpin::LatticeLexeme>> table{
+            {"n", {{"ni", "你", 2000}, {"ni", "泥", 400}}},
+            {"h", {{"hao", "好", 500}, {"hao", "号", 1000}}},
+            {"m", {{"ma", "吗", 900}}},
+            {"h'm", {{"hao'ma", "号码", 200}}},
+        };
+        int calls = 0;
+        const auto lookup = [&](const quanpin::Segments &span) {
+            ++calls;
+            auto found = table.find(quanpin::join_segments(span));
+            return found == table.end() ? std::vector<quanpin::LatticeLexeme>{} : found->second;
+        };
+        for (const std::string key : {"n'h", "n'h'm", "n'h'm'n", "n'h", "n'm'h", "m'n'h", "m'x", "m'n"})
+        {
+            const auto syllables = quanpin::split_segments(key);
+            options.prefix_cache = nullptr;
+            calls = 0;
+            const auto expected = quanpin::decode_word_lattice(syllables, lookup, options);
+            const int uncached = calls;
+            options.prefix_cache = &cache;
+            calls = 0;
+            const auto actual = quanpin::decode_word_lattice(syllables, lookup, options);
+            if (key == "n'h'm" && calls >= uncached)
+                throw std::runtime_error("Extending a sentence re-queried its unchanged prefix.");
+            if (actual.size() != expected.size())
+                throw std::runtime_error("Incremental decoding changed the path count.");
+            for (size_t i = 0; i < actual.size(); ++i)
+                if (actual[i].sentence != expected[i].sentence || actual[i].key != expected[i].key ||
+                    actual[i].log_prob != expected[i].log_prob || actual[i].words != expected[i].words)
+                    throw std::runtime_error("Stale prefix or sentence-end score after editing " + key);
+        }
+    }
+
     const auto unique_suffix = std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count());
     const std::filesystem::path data_directory =
         std::filesystem::temp_directory_path() / std::filesystem::u8path("metasequoia-engine-词库-" + unique_suffix);

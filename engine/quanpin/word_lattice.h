@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -96,6 +97,23 @@ using LatticeCollocationScorer =
 // std::log 在 C++17 不是 constexpr。
 constexpr double kLnToLog10 = 0.4342944819032518;
 
+// 同一词典、同一套打分选项下，保留上次解码已剪枝的非句尾列。词库或模型改变时由词典清空。
+struct LatticePrefixCache
+{
+    struct Hyp
+    {
+        double score = -std::numeric_limits<double>::infinity();
+        int prev_pos = -1;
+        int prev_idx = -1;
+        std::string word;
+        std::string key;
+        ngram::State state;
+        std::string collocation_tail;
+    };
+    Segments syllables;
+    std::vector<std::vector<Hyp>> columns;
+};
+
 struct WordLatticeOptions
 {
     int beam = 32;
@@ -164,6 +182,7 @@ struct WordLatticeOptions
     bool allow_latin_segments = false;
     // 仅全拼混输。每条边都带词库读音，选词消耗输入码，学习使用完整读音。
     bool allow_jianpin_segments = false;
+    LatticePrefixCache *prefix_cache = nullptr;
 };
 
 // Optional second opinion on the decoded n-best, applied before the paths become candidates.

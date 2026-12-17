@@ -121,20 +121,7 @@ double reading_prior(std::int64_t weight, std::int64_t span_total, const WordLat
     return options.reading_prior * (std::max)(std::log10(share / threshold), floor);
 }
 
-struct Hyp
-{
-    double score = kNegInf;
-    int prev_pos = -1;
-    int prev_idx = -1;
-    std::string word;
-    std::string key;
-    // Trailing n-gram context of this path. Unused (and left zeroed) when
-    // decoding with the heuristic.
-    ngram::State state;
-    // 路径已累计词文本的尾部（至多 kCollocationTailCodepoints 个码点），供字级
-    // 搭配打分用。关闭搭配项时保持为空，不为每个假设白付一次字符串拼接。
-    std::string collocation_tail;
-};
+using Hyp = LatticePrefixCache::Hyp;
 
 void keep_beam(std::vector<Hyp> &column, int beam)
 {
@@ -154,7 +141,7 @@ const ngram::LanguageModel *active_model(const WordLatticeOptions &options)
 }
 
 std::vector<std::vector<LatticeEdge>> build_graph(const Segments &syllables, const WordLatticeLookup &lookup,
-                                                  const WordLatticeOptions &options)
+                                                  const WordLatticeOptions &options, size_t reused)
 {
     const ngram::LanguageModel *model = active_model(options);
     const size_t n = syllables.size();
@@ -164,7 +151,8 @@ std::vector<std::vector<LatticeEdge>> build_graph(const Segments &syllables, con
     for (size_t start = 0; start < n; ++start)
     {
         const size_t max_end = (std::min)(n, start + max_len);
-        for (size_t end = start + 1; end <= max_end; ++end)
+        // 跨过复用边界的词仍需查，例如「翻译」后打 c，仍能生成「翻译成」。
+        for (size_t end = (std::max)(start, reused) + 1; end <= max_end; ++end)
         {
             Segments span(syllables.begin() + static_cast<std::ptrdiff_t>(start),
                           syllables.begin() + static_cast<std::ptrdiff_t>(end));
@@ -309,8 +297,21 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
 
     const size_t n = syllables.size();
     const ngram::LanguageModel *model = active_model(options);
-    const auto graph = build_graph(syllables, lookup, options);
-    std::vector<std::vector<Hyp>> columns(n + 1);
+    // 万象单独给句尾打分。旧句尾延长后要重算，退格后新的句尾也不能复用句中分数。
+    auto *cache = options.char_constraints.empty() ? options.prefix_cache : nullptr;
+    size_t reused = 0;
+    std::vector<std::vector<Hyp>> local_columns;
+    auto &columns = cache ? cache->columns : local_columns;
+    if (cache)
+    {
+        while (reused + 1 < n && reused < cache->syllables.size() && syllables[reused] == cache->syllables[reused])
+            ++reused;
+        cache->syllables.clear();
+        columns.resize(reused + 1);
+        columns.front().clear();
+    }
+    const auto graph = build_graph(syllables, lookup, options, reused);
+    columns.resize(n + 1);
     Hyp start;
     start.score = 0.0;
     // Not begin_state(): the shipped sc.lm is built from an ARPA without
@@ -321,27 +322,34 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
         start.state = model->null_state();
     columns[0].push_back(std::move(start));
 
+    const bool collocation = options.collocation_scorer && options.collocation_weight > 0.0;
     for (size_t pos = 0; pos < n; ++pos)
     {
         keep_beam(columns[pos], options.beam);
         if (columns[pos].empty())
             continue;
+        if (cache && pos > reused)
+            columns[pos].shrink_to_fit();
         for (int hi = 0; hi < static_cast<int>(columns[pos].size()); ++hi)
         {
-            const Hyp &hyp = columns[pos][static_cast<size_t>(hi)];
+            Hyp &hyp = columns[pos][static_cast<size_t>(hi)];
+            // 只为剪枝后留下的路径拼接上下文，句尾和被淘汰的路径用不到它。
+            if (collocation && pos > reused)
+            {
+                const auto &prev = columns[static_cast<size_t>(hyp.prev_pos)][static_cast<size_t>(hyp.prev_idx)];
+                hyp.collocation_tail = tail_codepoints(prev.collocation_tail + hyp.word, kCollocationTailCodepoints);
+            }
             for (const auto &edge : graph[pos])
             {
                 Hyp next;
                 next.score = hyp.score + edge.base_score;
                 if (model)
                     next.score += model->score(hyp.state, edge.index, next.state);
-                if (options.collocation_scorer && options.collocation_weight > 0.0)
+                if (collocation)
                 {
                     // 句尾词把 is_rear 置真：.gram 的「词+$」rear 项据此参与打分。
                     next.score += options.collocation_weight *
                                   options.collocation_scorer(hyp.collocation_tail, edge.word, edge.end == n);
-                    next.collocation_tail =
-                        tail_codepoints(hyp.collocation_tail + edge.word, kCollocationTailCodepoints);
                 }
                 next.prev_pos = static_cast<int>(pos);
                 next.prev_idx = hi;
@@ -353,6 +361,8 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
     }
 
     auto &final_col = columns[n];
+    if (cache)
+        cache->syllables.assign(syllables.begin(), syllables.end() - 1);
     if (final_col.empty())
         return {};
     std::sort(final_col.begin(), final_col.end(), [](const Hyp &a, const Hyp &b) { return a.score > b.score; });
@@ -390,6 +400,8 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
             continue;
         paths.push_back(std::move(path));
     }
+    if (cache)
+        columns.pop_back();
     return paths;
 }
 
