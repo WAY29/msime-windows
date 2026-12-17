@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <fmt/format.h>
+#include <iterator>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -457,6 +458,46 @@ bool completes_mixed_prefix(const WordItem &head, const WordItem &prefix, const 
     return next + model.states[state].end >= stop - 2.0;
 }
 
+// 保留首选和同码整词。第三位若要挤掉另一解码器的完整句，要求字模型也明显支持新句。
+void fill_initials_sentences(std::vector<WordItem> &result, const std::vector<quanpin::LatticePath> &paths,
+                             const std::string &raw_input, const std::string &segmentation,
+                             const quanpin::CharacterModel &model)
+{
+    constexpr size_t limit = 3;
+    const auto score = [&](const std::u16string &text) {
+        uint32_t state = 1;
+        double total = 0;
+        for (auto c : text)
+            total += model.step(state, c);
+        return total + model.states[state].end;
+    };
+    // 多个模型一致时首选可能仍标作 Fallback，补位不能再把它推下去。
+    size_t slot = result.empty() ? 0 : 1;
+    while (slot < limit && slot < result.size() && result[slot].pinyin == segmentation &&
+           result[slot].source != CandidateSource::Fallback)
+        ++slot;
+    for (const auto &path : paths)
+    {
+        if (slot == limit)
+            break;
+        if (!quanpin::literal_jianpin_pinyin_match(raw_input, segmentation, path.key) ||
+            std::any_of(result.begin(), result.end(), [&](const WordItem &item) { return item.word == path.sentence; }))
+            continue;
+        if (slot == limit - 1 && slot < result.size() && result[slot].source == CandidateSource::Fallback &&
+            utf8::is_valid(result[slot].word))
+        {
+            const auto other = utf8::utf8to16(result[slot].word);
+            if (other.size() == raw_input.size() && score(other) + 4.0 >= score(utf8::utf8to16(path.sentence)))
+                break;
+        }
+        WordItem row(segmentation, path.sentence, static_cast<std::int64_t>(path.log_prob * 1000),
+                     CandidateSource::Generated, path.key);
+        row.sentence_association = true;
+        result.insert(result.begin() + static_cast<std::ptrdiff_t>(slot), std::move(row));
+        ++slot;
+    }
+}
+
 void keep_literal_mixed_words_first(std::vector<WordItem> &candidates, const std::string &raw_input)
 {
     // Stable groups preserve dictionary/user order without manufacturing frequency weights.
@@ -596,8 +637,7 @@ std::vector<WordItem> QuanpinDictionary::query_exact(const std::string &raw_inpu
         reset_cache_if_database_changed();
         if (const auto *cached = series_cache_.find(resolution.cache_key))
         {
-            current_candidate_list_ = *cached;
-            return current_candidate_list_;
+            return *cached;
         }
     }
 
@@ -943,8 +983,7 @@ std::vector<WordItem> QuanpinDictionary::query_exact(const std::string &raw_inpu
                                               rescoring_context_);
     }
     series_cache_.insert(resolution.cache_key, result);
-    current_candidate_list_ = result;
-    return current_candidate_list_;
+    return result;
 }
 
 std::optional<WordItem> QuanpinDictionary::find_candidate(const std::string &key, const std::string &value)
@@ -1055,7 +1094,8 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
                                                 }),
                                  partial_result.end());
         }
-        result.insert(result.end(), partial_result.begin(), partial_result.end());
+        result.insert(result.end(), std::make_move_iterator(partial_result.begin()),
+                      std::make_move_iterator(partial_result.end()));
     }
 
     const bool complete_segments = quanpin::has_only_complete_pinyin_segments(segments);
@@ -1075,7 +1115,7 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
             return item.pinyin == segmentation &&
                    (item.source == CandidateSource::Database || item.source == CandidateSource::UserDatabase);
         });
-    // 短简拼即使命中整词，也为下一键准备好前缀列。保留原来的查词结果和顺序。
+    // 短简拼即使命中整词，也为下一键准备好前缀列。
     const bool warm = sentence_association_.character_model && !jianpin_segments && !complete_segments &&
                       !latin_segments && segments.size() <= 5 &&
                       std::all_of(segments.begin(), segments.end(), [](const auto &s) { return s.size() == 1; });
@@ -1194,9 +1234,15 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         {
             const auto lookup = lattice_lookup(lattice_options.span_limit, !lattice_options.allow_jianpin_segments,
                                                lattice_options.allow_jianpin_segments);
-            if (warm)
-                quanpin::decode_word_lattice(segments, lookup, lattice_options);
-            else
+            // 纯简拼复用同一批整句，不改变原有首选和前缀评分。
+            const bool initials = lattice_options.character_model && lattice_options.allow_jianpin_segments &&
+                                  lattice_options.include_lattice_best && segments.size() >= 4 &&
+                                  segments.size() == raw_input.size() && remove_delimiters(segmentation) == raw_input &&
+                                  std::none_of(segments.begin(), segments.end(),
+                                               [](const auto &s) { return quanpin::intact_pinyin_set().count(s); });
+            if (warm || initials)
+                lattice_options.precomputed_paths = quanpin::decode_word_lattice(segments, lookup, lattice_options);
+            if (!warm && (!initials || !lattice_options.precomputed_paths.empty()))
             {
                 quanpin::Segments split;
                 if (jianpin_segments && lattice_options.character_model &&
@@ -1208,6 +1254,9 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
                                                   split.empty() ? typed : quanpin::join_segments(split),
                                                   lattice_options, neural_rerankers);
             }
+            if (initials)
+                fill_initials_sentences(result, lattice_options.precomputed_paths, raw_input, segmentation,
+                                        *lattice_options.character_model);
         }
     }
 

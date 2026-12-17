@@ -597,6 +597,9 @@ void run_mixed_split_tests(const std::filesystem::path &data_directory)
                          "INSERT INTO tbl_2_s VALUES('shuo''hua','sh','说话',100);"
                          "CREATE TABLE tbl_2_w(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                          "INSERT INTO tbl_2_w VALUES('wo''xiang','wx','我想',100);"
+                         "CREATE TABLE tbl_4_w(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_4_w VALUES('wei''xiu''neng''li','wxnl','维修能力',100),"
+                         "('wu''xian''neng''li','wxnl','无限能力',90);"
                          "CREATE TABLE tbl_1_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
                          "INSERT INTO tbl_1_n VALUES('ni','n','你',100);");
         std::ofstream arpa(directory / metasequoia::assets::language_model, std::ios::binary);
@@ -608,6 +611,7 @@ void run_mixed_split_tests(const std::filesystem::path &data_directory)
     auto model = std::make_shared<quanpin::CharacterModel>();
     model->states.resize(2);
     model->edges.resize(65536, {0, -0.1f});
+    model->edges[u'维'].score = -8.0f;
     model->symbols.resize(65536);
     const metasequoia::RuntimePaths paths{directory, directory, directory, directory};
     metasequoia::InputSession session(SchemeType::Quanpin, 0, false, true, false, paths);
@@ -636,9 +640,35 @@ void run_mixed_split_tests(const std::filesystem::path &data_directory)
     require(candidate_index(session, "我想你") == 0, "A complete sentence can outrank a pending initial.");
     require(session.select_candidate(candidate_index(session, "我想")).commit == "我想" && session.preedit() == "n",
             "Choosing the prefix must preserve the remaining initial.");
+    session.reset_state();
+    type(session, "wxnl");
+    require(candidate_index(session, "维修能力") == 0 && candidate_index(session, "无限能力") == 1 &&
+                session.candidates()[0].source == CandidateSource::Database &&
+                session.candidates()[0].canonical_pinyin == "wei'xiu'neng'li",
+            "A strong initials sentence must preserve the order and readings of both dictionary words.");
+    session.reset_state();
+    type(session, "wxnl");
+    require(candidate_index(session, "我想你了") == 2 && session.candidates()[2].canonical_pinyin == "wo'xiang'ni'le" &&
+                session.select_candidate(2).commit == "我想你了" && session.preedit().empty(),
+            "A cached alternative sentence must retain its own reading and consume the full input.");
+    type(session, "w'x'n'l");
+    require(candidate_index(session, "维修能力") == 0, "Explicit separators must keep dictionary priority.");
+    require(user_dictionary::record_upsert(metasequoia::path_to_utf8(paths.user(metasequoia::assets::user_journal)),
+                                           user_dictionary::DictionaryKind::Pinyin, "wei'xiu'neng'li", "维修能力", 100),
+            "Could not record the preferred whole word.");
+    session.reset_state();
+    session.reset_cache();
+    type(session, "wxnl");
+    require(candidate_index(session, "维修能力") == 0 && candidate_index(session, "我想你了") == 2,
+            "A user preference must keep the whole word ahead of the composed sentence.");
     options.character_model.reset();
     session.reset_state();
     session.set_sentence_association(options);
+    type(session, "wxnl");
+    require(candidate_index(session, "维修能力") == 0 &&
+                find_candidate_index(session, "我想你了") == session.candidates().size(),
+            "Without the character model, an exact initials word must keep the original candidate list.");
+    session.reset_state();
     type(session, "nimqunli");
     require(candidate_index(session, "你们群里") == 0, "Disabling the character model must restore the original cut.");
 }
