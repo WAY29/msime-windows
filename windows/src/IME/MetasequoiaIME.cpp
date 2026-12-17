@@ -779,14 +779,14 @@ STDAPI CMetasequoiaIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClient
     _tfClientId = tfClientId;
     _dwActivateFlags = dwFlags;
     Global::current_process_name = GetCurrentProcessName();
-    // With the Valve compatibility name registered the game does draw the candidates; showing ours as well would
-    // give two lists.
     const bool valveGame = Global::IsUiLessIgnoredProcess(Global::current_process_name);
     const bool gameCompatName = valveGame && !Global::ReadGameCompatProfileName().empty();
     Global::IgnoreHostUiLess = valveGame && !gameCompatName;
-    // These games only say so in BeginUIElement, which runs after the first key of a composition has already gone to
-    // the Server without the UI-less flag; that key would then get the Server's HTML candidate page. Known upfront.
-    Global::HostUiLessMode = (_IsUiLessMode() && !Global::IgnoreHostUiLess) || gameCompatName;
+    // ClientActivated makes UI-less sticky on the Server. Only a mandatory activation flag belongs there.
+    // Game-compatible hosts can switch fields within one activation, so use the per-key flag for them.
+    Global::HostUiLessMode = _IsUiLessMode() && !Global::IgnoreHostUiLess;
+    Global::GameCompatMode = gameCompatName && !Global::HostUiLessMode;
+    Global::GameCandidateAnchor.reset();
     Global::CandidateUiLessMode = false;
     // Match Weasel's activation-time recovery: switching to this TIP is an
     // explicit user request, so revive a missing Server immediately. Merely
@@ -951,6 +951,8 @@ STDAPI CMetasequoiaIME::Deactivate()
     _UninitBareShiftKeyboardHook();
     Global::HostUiLessMode = false;
     Global::CandidateUiLessMode = false;
+    Global::GameCompatMode = false;
+    Global::GameCandidateAnchor.reset();
     // Send this synchronously before destroying the message window. OnKill can
     // queue the same lifecycle event, but that queued message may never run
     // during a rapid TIP deactivation; the server treats duplicates as idempotent.

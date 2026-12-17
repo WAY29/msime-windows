@@ -53,5 +53,30 @@ int main()
         return 9;
     }
 
+    // A game can switch input fields without reactivating TSF. The first key must use the new owner.
+    if (UseHostPage(false, false, false, false) || !UseHostPage(false, true, false, false) ||
+        !UseHostPage(true, false, true, true))
+        return 10;
+    if (!UseHostPage(false, false, true, false) || UseHostPage(false, true, true, true) ||
+        UseHostPage(false, false, true, true) || !UseHostPage(false, true, true, false))
+        return 11;
+
+    const Bounds client{-3840, 0, 0, 2160};
+    const Point caret{-3250, 164};
+    const Point mouse{-3200, 150};
+    const auto atCaret = GameAnchor(client, caret, mouse, 192);
+    if (!atCaret || atCaret->x != caret.x || atCaret->y != caret.y)
+        return 12;
+    for (const int dpi : {96, 120, 144, 192})
+    {
+        const auto atMouse = GameAnchor(client, Point{0, 0}, mouse, dpi);
+        if (!atMouse || atMouse->x != mouse.x || atMouse->y != mouse.y + dpi / 8)
+            return 13;
+    }
+    if (GameAnchor(client, std::nullopt, Point{40, 90}, 96) || GameAnchor(client, std::nullopt, std::nullopt, 96))
+        return 14;
+    const auto edge = GameAnchor(client, std::nullopt, Point{-1, 2158}, 192);
+    if (!edge || edge->y != 2159)
+        return 15;
     return 0;
 }

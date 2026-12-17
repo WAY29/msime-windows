@@ -755,6 +755,12 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
         goto Exit;
     }
 
+    // Do not offer a second, host-drawn list underneath the active input surface.
+    if (Global::GameCandidateAnchor)
+    {
+        _isShowMode = TRUE;
+        return S_OK;
+    }
     BeginUIElement();
     _candidateWindowVisible = FALSE;
 
@@ -1178,6 +1184,9 @@ Exit:
 
 HRESULT CCandidateListUIPresenter::_UpdateUIElement()
 {
+    if (_uiElementId == static_cast<DWORD>(-1))
+        return S_OK;
+
     HRESULT hr = S_OK;
 
     ITfThreadMgr *pThreadMgr = _pTextService->_GetThreadMgr();
@@ -1295,8 +1304,8 @@ HRESULT CCandidateListUIPresenter::BeginUIElement()
     // pbShow TRUE. A host that answers pbShow=FALSE also owns its rendering,
     // whatever the activation flags said: that answer is per composition and
     // is the one that describes the text the user is typing now.
-    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(hostShow != FALSE, Global::IgnoreHostUiLess,
-                                                                        _pTextService->_IsUiLessMode() != FALSE);
+    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(
+        hostShow != FALSE, Global::IgnoreHostUiLess, _pTextService->_IsUiLessMode() != FALSE || Global::GameCompatMode);
     _isShowMode = imeDrawsElement ? TRUE : FALSE;
     Global::CandidateUiLessMode = (imeDrawsElement == false);
     _requestUiLessPageOnStart =
@@ -1352,11 +1361,15 @@ void CCandidateListUIPresenter::WriteCandidateUiPayload(_In_ UINT writeFlag)
     std::wstring pinyinString(keyStringBuffer.Get(), keyStringBuffer.GetLength());
     Global::PinyinLength = static_cast<int>(pinyinString.length());
 
+    const auto anchor =
+        Global::GameCandidateAnchor.value_or(CandidateUiLessPolicy::Point{Global::Point[0], Global::Point[1]});
+    const int point[2] = {anchor.x, anchor.y};
+
     WriteDataToSharedMemory(   //
         Global::Keycode,       //
         Global::wch,           //
         Global::ModifiersDown, //
-        Global::Point,         //
+        point,                 //
         Global::PinyinLength,  //
         pinyinString,          //
         writeFlag              //
@@ -1386,7 +1399,7 @@ void CCandidateListUIPresenter::UpdateCandidateUiSession()
 
 void CCandidateListUIPresenter::MoveCandidateUiSession()
 {
-    if (_asyncCleanupPending || !_candidateUiSessionActive || !_isShowMode)
+    if (_asyncCleanupPending || !_candidateUiSessionActive || !_isShowMode || Global::GameCandidateAnchor)
     {
         // UILess hosts draw candidates themselves; never chase an IME HWND.
         return;

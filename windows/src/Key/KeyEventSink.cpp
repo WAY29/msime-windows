@@ -11,6 +11,7 @@
 #include "stats_collector.h"
 #include "stats_passthrough.h"
 #include "CaretAnchorPolicy.h"
+#include "UI/GameCandidateAnchor.h"
 #include "Compartment.h"
 #include "MetasequoiaIMEBaseStructure.h"
 #include <debugapi.h>
@@ -1397,6 +1398,12 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
         {
             _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
             return KeyDownDispatchResult::Complete;
+        }
+        // Pick one renderer before the first packet. Later layout callbacks can belong to the underlying field.
+        if (Global::GameCompatMode && KeystrokeState.Function == FUNCTION_INPUT && _candidateMode == CANDIDATE_NONE &&
+            _pCompositionProcessorEngine->GetVirtualKeyLength() == 0)
+        {
+            Global::GameCandidateAnchor = CandidateUiLessPolicy::ResolveGameAnchor();
         }
         Global::Keycode = code;
         Global::wch = wch;

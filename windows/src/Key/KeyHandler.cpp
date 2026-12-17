@@ -130,6 +130,7 @@ VOID CMetasequoiaIME::_DeleteCandidateList(BOOL isForce, _In_opt_ ITfContext *pC
         _candidateMode = CANDIDATE_NONE;
         _isCandidateWithWildcard = FALSE;
     }
+    Global::GameCandidateAnchor.reset();
 }
 
 //+---------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 #include "KeyEventSendResult.h"
 #include "CapsLockPunctuationPolicy.h"
 #include "VoiceCompositionPipe.h"
+#include "UI/CandidateUiLessPolicy.h"
 #include <Windows.h>
 #include <atomic>
 #include <cstddef>
@@ -244,12 +245,15 @@ inline thread_local std::wstring PinyinString = L"";
 // TF_TMF_UIELEMENTENABLEDONLY at ActivateEx, and/or BeginUIElement pbShow=FALSE.
 inline thread_local bool HostUiLessMode = false;
 inline thread_local bool CandidateUiLessMode = false;
+inline thread_local bool GameCompatMode = false;
+inline thread_local std::optional<CandidateUiLessPolicy::Point> GameCandidateAnchor;
 // The host claims to draw candidates but will not (Valve games without the compatibility name), so the
 // UI-less declaration is ignored and the Server's candidate window shows. Decided at ActivateEx.
 inline thread_local bool IgnoreHostUiLess = false;
 inline bool IsUiLessMode()
 {
-    return HostUiLessMode || CandidateUiLessMode;
+    return CandidateUiLessPolicy::UseHostPage(HostUiLessMode, CandidateUiLessMode, GameCompatMode,
+                                              GameCandidateAnchor.has_value());
 }
 
 inline thread_local int firefox_like_cnt = 0; // Apps like firefox, e.g. firefox, zen...
