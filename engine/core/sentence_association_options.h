@@ -2,7 +2,13 @@
 
 #include "../ngram/octagram/octagram_gram.h"
 
+#include <memory>
 #include <string>
+
+namespace quanpin
+{
+struct CharacterModel;
+}
 
 // 整句联想的开关。全部默认关闭，由用户在设置里手动开启。
 //
@@ -40,6 +46,7 @@ struct SentenceAssociationOptions
     bool collocation_rerank = false; // 显示〔万象〕整句行的开关
     // octagram 六参数，由配置驱动（默认对齐万象现行，见 GrammarConfig）。
     gram::GrammarConfig collocation_grammar;
+    std::shared_ptr<const quanpin::CharacterModel> character_model;
 
     // 任一整句来源开着。纠错的上下文消解（quanpin_dictionary.cpp）用它而不是只看
     // word_lattice：只开万象重排或神经模型时词格照样在内部解码，判断用户想打哪个读音
@@ -56,7 +63,8 @@ struct SentenceAssociationOptions
                show_next_on_duplicate == other.show_next_on_duplicate &&
                neural_desktop_model == other.neural_desktop_model && language_model == other.language_model &&
                collocation_model == other.collocation_model && collocation_weight == other.collocation_weight &&
-               collocation_rerank == other.collocation_rerank && collocation_grammar == other.collocation_grammar;
+               collocation_rerank == other.collocation_rerank && collocation_grammar == other.collocation_grammar &&
+               character_model == other.character_model;
     }
     bool operator!=(const SentenceAssociationOptions &other) const
     {

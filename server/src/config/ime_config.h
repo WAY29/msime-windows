@@ -625,6 +625,8 @@ bool SetConfiguredCloudCandidatesEnabled(bool enabled);
 // 整句候选来源与去重补位开关（[association] 段），默认全关。
 bool GetConfiguredAssocSentenceWordLattice();
 bool SetConfiguredAssocSentenceWordLattice(bool enabled);
+bool GetConfiguredAssocSentenceChar4();
+bool SetConfiguredAssocSentenceChar4(bool enabled);
 bool GetConfiguredAssocSentenceGoogle();
 bool SetConfiguredAssocSentenceGoogle(bool enabled);
 bool GetConfiguredAssocSentenceNeuralDesktop();

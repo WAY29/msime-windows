@@ -1484,6 +1484,7 @@ struct SentenceSection
 {
     ModelRow lattice;
     std::shared_ptr<ToggleSwitch> latticeToggle;
+    std::shared_ptr<ToggleSwitch> char4Toggle;
     UINT_PTR latticePoll = 0;
     bool latticeLinkShown = false;
     std::string latticeUrl;
@@ -2344,6 +2345,7 @@ void AddSentenceSection(PageBuilder &page, PageContext &context)
             L"也可以在「高级」页设置网络代理",
             s->lattice);
         s->latticeToggle = BindToggle(context, "association.sentence_wordlattice");
+        s->char4Toggle = BindToggle(context, "association.sentence_char4");
 
         s->neural = MakeModelRow(context, "", L"chinese-ime-lm 效果优先模型", L"约 26 MB · Apache-2.0", "", false,
                                  "neuralModelDownload", "neuralModelImport", "neuralModelDelete");
@@ -2371,6 +2373,10 @@ void AddSentenceSection(PageBuilder &page, PageContext &context)
             {FrequencyRow(SubBlock(L"Trigram 模型整句", L"本地生成，下载模型后可用：使用三元语言模型生成整句候选"),
                           s->latticeToggle),
              latticeSection,
+             FrequencyRow(SubBlock(L"四元字模型（实验）",
+                                   L"全拼模式下，利用相邻汉字调整全拼、混拼和简拼的整句排序。需启用 Trigram 并将 "
+                                   L"zh-chat.fast 放入数据目录的 models/char4 文件夹。"),
+                          s->char4Toggle),
              FrequencyRow(SubBlock(L"Unigram 模型整句", L"本地生成，使用一元语言模型生成整句候选"),
                           Toggle(context, "association.sentence_google")),
              FrequencyRow(
@@ -2449,6 +2455,11 @@ void AddSentenceSection(PageBuilder &page, PageContext &context)
             s->latticeToggle->SetDisabled(!ready);
             if (!ready)
                 s->latticeToggle->SetChecked(false);
+            const bool char4Ready = ready && model->GetBool("association.sentence_wordlattice") &&
+                                    model->GetBool("association.sentence_char4_installed");
+            s->char4Toggle->SetDisabled(!char4Ready);
+            if (!char4Ready)
+                s->char4Toggle->SetChecked(false);
             // 待重启期间也轮询：点「重启」后 Server 删掉文件，下一份快照就回到「未下载」。
             if ((busy || deletePending) && s->latticePoll == 0)
                 s->latticePoll = PageTimers::Start(host->Hwnd(), 2000, true,

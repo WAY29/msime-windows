@@ -6,12 +6,14 @@
 #include "engine/core/sentence_association_options.h"
 #include "engine/core/wubi_profile.h"
 #include "engine/local_modes/radical_query.h"
+#include "engine/quanpin/char_fourgram.h"
 #include "engine/quanpin/quanpin_utils.h"
 #include "session/input_cadence.h"
 #include "settings/lattice_model.h"
 #include "settings/neural_model.h"
 
 #include <filesystem>
+#include <spdlog/spdlog.h>
 
 // 模型包的确定性布局：<DataDir>/models/<id>/<id>.gram。下载器与手动放置都
 // 遵守它，解析因此只是一次 stat，不需要目录扫描，也不需要 model.toml。声明在
@@ -150,6 +152,27 @@ void EngineInputSession::ApplyConfiguration()
                 std::filesystem::is_regular_file(paths_.resource(metasequoia::assets::language_model), error);
         }
     }
+    if (scheme == SchemeType::Quanpin && association.word_lattice && GetConfiguredAssocSentenceChar4())
+    {
+        // 每次启用时只加载一次。失败也记住，避免每个按键都重读损坏的文件。
+        if (!character_model_)
+        {
+            try
+            {
+                auto model = std::make_shared<quanpin::CharacterModel>();
+                model->load(paths_.resource(quanpin::CharacterModel::relative_path));
+                character_model_ = std::move(model);
+            }
+            catch (const std::exception &error)
+            {
+                spdlog::warn("Failed to load the character model: {}", error.what());
+                character_model_.emplace();
+            }
+        }
+        association.character_model = *character_model_;
+    }
+    else
+        character_model_.reset();
     session_.set_sentence_association(association);
     session_.set_shuangpin_preedit_uses_raw(GetConfiguredShuangpinPreeditMode() == "shuangpin");
     // 五笔拼音混输与 z 键角色是两个独立设置：混输是「同时给五笔和拼音候选」，z 键角色只管

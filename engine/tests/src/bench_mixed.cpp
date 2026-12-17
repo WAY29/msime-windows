@@ -2,6 +2,7 @@
 // Use a dictionary copy so SQLite and the decoder can open their own working files.
 #include "core/input_session.h"
 #include "neural/rescore_worker.h"
+#include "quanpin/char_fourgram.h"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -20,6 +21,16 @@ int main(int argc, char **argv)
     assoc.collocation_model = (data / "wanxiang-lts-zh-hans.gram").string();
     assoc.collocation_rerank = assoc.word_lattice = assoc.google = true;
     assoc.neural_keyboard = assoc.context_candidate_rerank = true;
+    if (std::filesystem::exists(data / "zh-chat.fast"))
+    {
+        const auto start = std::chrono::steady_clock::now();
+        auto model = std::make_shared<quanpin::CharacterModel>();
+        model->load(data / "zh-chat.fast");
+        assoc.character_model = std::move(model);
+        std::cerr << "Character LM initialization (ms) "
+                  << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()
+                  << std::endl;
+    }
     if (!ngram::shared_language_model(assoc.language_model).valid() ||
         !gram::shared_gram_db(assoc.collocation_model)->valid() ||
         !neural::shared_sentence_model((data / "sentence-model.safetensors").string()) ||

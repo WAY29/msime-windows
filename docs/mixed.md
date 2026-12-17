@@ -5,14 +5,24 @@
 ## 安装和重装
 
 1. 先安装与增强包基础版本一致的 [官方 Windows x64 正式版](https://github.com/metasequoiaime/msime-windows/releases)。例如 `0.15.0-mixed.2` 搭配官方 `v0.15.0`。已有对应版本可直接继续。升级前请用水杉的备份功能导出重要个人数据。
-2. 解压整个增强包。在普通用户桌面运行 `Install.cmd`，检查显示的版本后确认 Windows 管理员提示。安装器仅更换 `Program Files` 下的 `MetasequoiaImeServer.exe`。原有输入方案、词库、设置和 TSF 组件继续使用。仅检查兼容性可在解压目录运行 `powershell.exe -NoProfile -File .\Install.ps1 -Check`。
+2. 解压整个增强包，退出水杉设置。在普通用户桌面运行 `Install.cmd`，检查显示的版本后确认 Windows 管理员提示。安装器校验并更换 `Program Files` 下的 `MetasequoiaImeServer.exe` 和 `MetasequoiaImeSettings.exe`。原有输入方案、词库、配置和 TSF 组件继续使用。仅检查兼容性可在解压目录运行 `powershell.exe -NoProfile -File .\Install.ps1 -Check`。
 3. 在水杉设置里选全拼，开启 Trigram 或已下载的万象整句。可用 `ymykn` 测试「有没有可能」，用 `ewenfanyiczwen` 测试「俄文翻译成中文」。
 
-此构建未签名，使用普通用户权限，管理员窗口可能看不到候选。请核实下载来源和哈希。脚本使用官方安装器创建的普通权限看护任务重启服务。成功后删除临时回滚文件。要恢复官方版，使用相同版本的官方安装器覆盖安装。官方更新会替换增强版，需要再用匹配新版本的增强包。设置程序可能仍显示官方版本。可用以下命令查看运行中的 Server 版本。
+此构建未签名，使用普通用户权限，管理员窗口可能看不到候选。请核实下载来源和哈希。脚本使用官方安装器创建的普通权限看护任务重启服务。替换或启动失败时会尝试回滚，成功后删除临时回滚文件。要恢复官方版，使用相同版本的官方安装器覆盖安装。官方更新会替换增强版，需要再用匹配新版本的增强包。可用以下命令查看运行中的 Server 版本。
 
 ```powershell
 (Get-Process MetasequoiaImeServer).MainModule.FileVersionInfo.ProductVersion
 ```
+
+## 四元字模型（实验）
+
+默认关闭，仅在全拼方案下生效。模型在本地根据前面至多三个汉字估计下一字和句尾的概率，配合 Trigram 调整全拼、混拼和简拼的整句排序。混拼时只对入围的整句计算万象搭配分，纯简拼另提高字模型权重。整词精确命中仍然优先。部分同音、同首字母的句子可能排错。
+
+1. 如已持有模型，将 `zh-chat.fast` 放在水杉数据目录的 `models\char4\` 下。文件为 91,638,922 字节，SHA-256 为 `e0583844e83797425db5522b4eca592358a237a6b59de25822aa86b561426743`。模型未随安装包分发。
+2. 打开水杉设置的「整句与云候选」，下载并启用「Trigram 模型整句」，再打开「四元字模型（实验）」。模型缺失或 Trigram 关闭时开关置灰。手工替换文件后重新打开设置，关闭再打开此项以重新加载。
+3. 关闭此项即可恢复原排序。它对应 `config.toml` 中 `[association]` 的 `sentence_char4`。切换它不会重写词库或替换候选中的代词。
+
+字模型从 OPUS OpenSubtitles 2018 简体中文字幕和 Tatoeba 对话片段分别统计一至四元频次，做折扣和平滑后将两份对数概率按 1 和 0.25 的权重相加。没有使用个人输入记录。模型与原有的神经网络整句开关独立。
 
 ## 手动构建
 
@@ -20,7 +30,7 @@
 
 ## 本地评测
 
-`bench-mixed` 是单独的评测工具。把 `msime.db`、`dict_pinyin.dat`、`sentence-model.safetensors`、`sc.lm` 和 `wanxiang-lts-zh-hans.gram` 复制到同一个 `data` 目录，在里面新建空的 `user` 子目录。使用副本，避免影响日常词库。输入文件是 UTF-8 TSV，带标题行，前三列依次为样例编号、分组和按键串。
+`bench-mixed` 是单独的评测工具。把 `msime.db`、`dict_pinyin.dat`、`sentence-model.safetensors`、`sc.lm` 和 `wanxiang-lts-zh-hans.gram` 复制到同一个 `data` 目录，在里面新建空的 `user` 子目录。评测工具在 `data` 根目录查找可选的 `zh-chat.fast`，找到时加载字模型，移走时使用原有评分。使用副本，避免影响日常词库。输入文件是 UTF-8 TSV，带标题行，前三列依次为样例编号、分组和按键串。
 
 ```powershell
 .\bench_mixed.exe data cases.tsv

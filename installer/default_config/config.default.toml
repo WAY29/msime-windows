@@ -94,6 +94,8 @@ clean_mode = false
 [association]
 # 词格整句联想（kenlm 三元模型打分）。模型 sc.lm 不随安装包分发，要在设置页下载后才能开启
 sentence_wordlattice = false
+# 全拼模式的四元字模型，需开启 Trigram 并安装 models/char4/zh-chat.fast
+sentence_char4 = false
 # Google 解码器整句联想
 sentence_google = true
 # 神经网络模型整句（效果优先 / desktop）：内部生成最多 12 条 Trigram 备选并挑选，不依赖 sentence_wordlattice 开关

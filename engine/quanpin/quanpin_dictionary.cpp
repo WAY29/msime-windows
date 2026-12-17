@@ -1008,7 +1008,11 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
             return item.pinyin == segmentation &&
                    (item.source == CandidateSource::Database || item.source == CandidateSource::UserDatabase);
         });
-    if (segments.size() >= 2 && (complete_segments || latin_segments || jianpin_segments))
+    // 短简拼即使命中整词，也为下一键准备好前缀列。保留原来的查词结果和顺序。
+    const bool warm = sentence_association_.character_model && !jianpin_segments && !complete_segments &&
+                      !latin_segments && segments.size() <= 5 &&
+                      std::all_of(segments.begin(), segments.end(), [](const auto &s) { return s.size() == 1; });
+    if (segments.size() >= 2 && (complete_segments || latin_segments || jianpin_segments || warm))
     {
         // 两条整句来源各出一句：词格（kenlm 三元模型打分）在前，Google 解码器在后。
         // 词格换成 sc.lm 之后整体比 Google 那条准，所以由它占首位；Google 那条保留，
@@ -1080,7 +1084,7 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         lattice_options.show_next_on_duplicate = sentence_association_.show_next_on_duplicate;
         lattice_options.language_model = language_model_;
         lattice_options.allow_latin_segments = latin_segments;
-        lattice_options.allow_jianpin_segments = jianpin_segments;
+        lattice_options.allow_jianpin_segments = jianpin_segments || warm;
         // 万象语法模型的搭配项：逐边叠加字级搭配分，与三元模型在同一 Viterbi 里竞争。
         // query() 是自然对数域，乘 kLnToLog10 换到词格的 log10 域；六参数来自配置。
         if (has_collocation)
@@ -1092,7 +1096,7 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
             };
             lattice_options.collocation_weight = sentence_association_.collocation_weight;
         }
-        if (jianpin_segments)
+        if (lattice_options.allow_jianpin_segments)
         {
             lattice_options.prefix_cache = &jianpin_prefix_;
             if (has_collocation && language_model_ && language_model_->valid())
@@ -1103,11 +1107,31 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
                 lattice_options.collocation_weight *= 0.3;
             }
         }
+        if (sentence_association_.character_model && !latin_segments && language_model_ && language_model_->valid())
+        {
+            lattice_options.character_model = sentence_association_.character_model.get();
+            if (lattice_options.allow_jianpin_segments)
+            {
+                lattice_options.span_limit = 64;
+                lattice_options.beam = 14;
+                lattice_options.character_weight = 0.85;
+                lattice_options.nbest = (std::max)(lattice_options.nbest, 8);
+            }
+            else
+            {
+                lattice_options.beam = 12;
+                lattice_options.character_weight = 0.65;
+            }
+        }
         if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
         {
-            quanpin::merge_lattice_candidates(
-                result, segments, lattice_lookup(lattice_options.span_limit, !jianpin_segments, jianpin_segments),
-                segmentation.empty() ? raw_input : segmentation, lattice_options, neural_rerankers);
+            if (warm)
+                quanpin::decode_word_lattice(segments, lattice_lookup(lattice_options.span_limit, false, true),
+                                             lattice_options);
+            else
+                quanpin::merge_lattice_candidates(
+                    result, segments, lattice_lookup(lattice_options.span_limit, !jianpin_segments, jianpin_segments),
+                    segmentation.empty() ? raw_input : segmentation, lattice_options, neural_rerankers);
         }
     }
 

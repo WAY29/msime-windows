@@ -1,13 +1,14 @@
 param([switch]$Check, [switch]$Apply)
 $ErrorActionPreference = 'Stop'
-$expected = '__SERVER_SHA256__'
-$name = 'MetasequoiaImeServer.exe'
-$source = Join-Path $PSScriptRoot $name
+$expected = [ordered]@{
+    'MetasequoiaImeServer.exe' = '__SERVER_SHA256__'
+    'MetasequoiaImeSettings.exe' = '__SETTINGS_SHA256__'
+}
 $folder = Join-Path $env:ProgramFiles 'metasequoiaime\server'
-$target = Join-Path $folder $name
+$target = Join-Path $folder 'MetasequoiaImeServer.exe'
 $taskName = 'Metasequoia IME Watchdog'
 
-function Assert-ServerHash([string]$Path, [string]$Hash) {
+function Assert-MixedHash([string]$Path, [string]$Hash) {
     if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Hash) {
         throw "Unexpected SHA256 for $Path"
     }
@@ -44,52 +45,70 @@ function Start-InputService {
     throw 'The Server failed to start.'
 }
 
-Assert-ServerHash $source $expected
-$version = (Get-Item -LiteralPath $source).VersionInfo.ProductVersion
+$version = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'MetasequoiaImeServer.exe')).VersionInfo.ProductVersion
 if ($version -notmatch '^(\d+\.\d+\.\d+)-mixed\.[0-9a-f]+$') { throw 'Invalid mixed Server version.' }
 $base = $Matches[1]
 if (![Environment]::Is64BitProcess -or (Get-ItemProperty 'HKLM:\Software\Metasequoia\MetasequoiaIME').ServerPath -ne $target) {
     throw "Install official MSIME x64 $base first."
 }
-$installed = (Get-Item -LiteralPath $target).VersionInfo.ProductVersion
-if (($installed -split '-mixed\.')[0] -ne $base) { throw "Installed $installed. This package needs MSIME $base." }
+$updates = @(foreach ($name in $expected.Keys) {
+    $source = Join-Path $PSScriptRoot $name
+    $dest = Join-Path $folder $name
+    Assert-MixedHash $source $expected[$name]
+    if ((Get-Item -LiteralPath $source).VersionInfo.ProductVersion -ne $version) { throw "Mismatched package: $name" }
+    $installed = (Get-Item -LiteralPath $dest).VersionInfo.ProductVersion
+    if (($installed -split '-mixed\.')[0] -ne $base) { throw "Installed $installed. This package needs MSIME $base." }
+    Write-Host "$name installed $installed, package $version."
+    $current = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+    if ($current -ne $expected[$name]) {
+        $stage = Join-Path $folder ([Guid]::NewGuid().ToString() + '.tmp')
+        [pscustomobject]@{ Source = $source; Target = $dest; Stage = $stage; Previous = "$stage.previous"
+            Current = $current; Expected = $expected[$name] }
+    }
+})
 $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
 if ($task.Principal.RunLevel -ne 'Limited' -or $task.Actions.Count -ne 1 -or
     $task.Actions[0].Execute.Trim('"') -ne (Join-Path $folder 'MetasequoiaImeWatchdog.exe')) {
     throw 'Expected the standard MSIME watchdog task.'
 }
-$current = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-Write-Output "Installed $installed. Package $version."
-if ($Check -or $current -eq $expected) { return }
+if ($Check -or !$updates.Count) { return }
+if (Get-Process -Name MetasequoiaImeSettings -ErrorAction SilentlyContinue) { throw 'Close MSIME Settings before installing.' }
 if (!$Apply) {
     $arguments = '-NoProfile -NonInteractive -File "' + $PSCommandPath + '" -Apply'
     $p = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -Verb RunAs -PassThru -Wait
     if ($p.ExitCode) { throw 'Install failed. Check the installed version and the watchdog task.' }
-    Assert-ServerHash $target $expected
+    foreach ($name in $expected.Keys) { Assert-MixedHash (Join-Path $folder $name) $expected[$name] }
     Write-Output "Installed $version"
     return
 }
-$stage = Join-Path $folder ([Guid]::NewGuid().ToString() + '.tmp')
-$previous = "$stage.previous"
 try {
-    [IO.File]::Copy($source, $stage, $false)
-    Assert-ServerHash $stage $expected
+    foreach ($file in $updates) {
+        [IO.File]::Copy($file.Source, $file.Stage, $false)
+        (Get-Item -LiteralPath $file.Stage).IsReadOnly = $false
+        Assert-MixedHash $file.Stage $file.Expected
+    }
     Stop-InputService
     try {
-        Assert-ServerHash $target $current
-        [IO.File]::Replace($stage, $target, $previous)
-        Assert-ServerHash $target $expected
+        foreach ($file in $updates) {
+            Assert-MixedHash $file.Target $file.Current
+            [IO.File]::Replace($file.Stage, $file.Target, $file.Previous)
+            Assert-MixedHash $file.Target $file.Expected
+        }
         Start-InputService
     } catch {
-        if (Test-Path -LiteralPath $previous) {
-            Stop-InputService
-            Assert-ServerHash $previous $current
-            [IO.File]::Replace($previous, $target, $stage)
+        Stop-InputService
+        foreach ($file in $updates) {
+            if (Test-Path -LiteralPath $file.Previous) {
+                Assert-MixedHash $file.Previous $file.Current
+                [IO.File]::Replace($file.Previous, $file.Target, $file.Stage)
+            }
         }
         Start-InputService
         throw
     }
-    Remove-Item -LiteralPath $previous
+    foreach ($file in $updates) { Remove-Item -LiteralPath $file.Previous -Force }
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
+    foreach ($file in $updates) {
+        if (Test-Path -LiteralPath $file.Stage) { Remove-Item -LiteralPath $file.Stage -Force }
+    }
 }

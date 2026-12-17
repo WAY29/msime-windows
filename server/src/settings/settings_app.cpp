@@ -2,6 +2,7 @@
 #include "config/ime_config.h"
 #include "engine/contracts/paging_helpcode.h"
 #include "engine/core/data_path.h"
+#include "engine/quanpin/char_fourgram.h"
 #include "global/globals.h"
 #include "resource/resource.h"
 #include "settings/settings_launcher.h"
@@ -512,6 +513,8 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
                                        {"deletePending", status.delete_pending}};
              }()},
             {"sentence_wordlattice_model_url", lattice_model::SourceUrl()},
+            {"sentence_char4", GetConfiguredAssocSentenceChar4()},
+            {"sentence_char4_installed", quanpin::CharacterModel::installed(metasequoia::data_directory())},
             {"sentence_google", GetConfiguredAssocSentenceGoogle()},
             {"sentence_neural_desktop", GetConfiguredAssocSentenceNeuralDesktop()},
             {"sentence_neural_desktop_model_status", [] {
@@ -1049,6 +1052,8 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredAssocContextCandidateRerank(json::value_to<bool>(data.at("value")));
     if (path == "association.prefix_completion")
         return SetConfiguredAssocPrefixCompletion(json::value_to<bool>(data.at("value")));
+    if (path == "association.sentence_char4")
+        return SetConfiguredAssocSentenceChar4(json::value_to<bool>(data.at("value")));
     if (path == "association.sentence_neural_keyboard")
         return SetConfiguredAssocSentenceNeuralKeyboard(json::value_to<bool>(data.at("value")));
     if (path == "association.sentence_show_next_on_duplicate")

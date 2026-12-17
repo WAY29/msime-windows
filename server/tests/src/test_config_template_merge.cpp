@@ -495,6 +495,9 @@ TEST_CASE(shipped_fresh_install_defaults_do_not_flip_upgraded_users)
     REQUIRE_EQ(fresh["appearance"]["candidate_window_layout"].value_or(std::string()), std::string("horizontal"));
     REQUIRE(!fresh["helpcode"]["shuangpin_helpcode"].value_or(true));
     REQUIRE(!fresh["association"]["sentence_wordlattice"].value_or(true));
+    REQUIRE(!fresh["association"]["sentence_char4"].value_or(true));
+    const auto char4 = toml::parse(MergeConfigIntoTemplate(installed, "[association]\nsentence_char4 = true\n", ""));
+    REQUIRE(char4["association"]["sentence_char4"].value_or(false));
     REQUIRE_EQ(fresh["voice_input"]["asr_provider"].value_or(std::string()), std::string("local"));
     REQUIRE_EQ(fresh["translation"]["provider"].value_or(std::string()), std::string("bilibili"));
     REQUIRE_EQ(fresh["bilibili_translate"]["model"].value_or(std::string()), std::string("Index-Translate-2B"));

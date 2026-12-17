@@ -1,5 +1,7 @@
 #include "word_lattice.h"
 #include "latin_words.h"
+#include "char_fourgram.h"
+#include <utf8/cpp17.h>
 
 #include <algorithm>
 #include <cmath>
@@ -69,6 +71,7 @@ bool lexeme_satisfies(const std::string &value, size_t syllables,
 
 struct LatticeEdge
 {
+    std::u16string codes;
     size_t end = 0;
     std::string word;
     std::string key;
@@ -197,6 +200,12 @@ std::vector<std::vector<LatticeEdge>> build_graph(const Segments &syllables, con
                 LatticeEdge edge;
                 edge.end = end;
                 edge.word = row.value;
+                if (options.character_model)
+                {
+                    if (!utf8::is_valid(edge.word))
+                        continue;
+                    edge.codes = utf8::utf8to16(edge.word);
+                }
                 edge.key = row.key.empty() ? span_key : row.key;
                 edge.weight = row.weight;
                 if (model)
@@ -322,7 +331,11 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
         start.state = model->null_state();
     columns[0].push_back(std::move(start));
 
-    const bool collocation = options.collocation_scorer && options.collocation_weight > 0.0;
+    const auto *character = options.character_model;
+    const bool mixed = character && options.allow_jianpin_segments;
+    const bool collocation = !mixed && options.collocation_scorer && options.collocation_weight > 0.0;
+    std::vector<std::pair<double, int>> finals;
+    std::vector<double> floors(character ? n + 1 : 0, kNegInf);
     for (size_t pos = 0; pos < n; ++pos)
     {
         keep_beam(columns[pos], options.beam);
@@ -352,10 +365,31 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
                                   options.collocation_scorer(hyp.collocation_tail, edge.word, edge.end == n);
                 }
                 next.prev_pos = static_cast<int>(pos);
+                auto &column = columns[edge.end];
+                if (character)
+                {
+                    next.character_state = hyp.character_state;
+                    double bonus = 0;
+                    for (auto c : edge.codes)
+                        bonus += character->step(next.character_state, c);
+                    next.score += options.character_weight * bonus;
+                    // 句尾分不写入缓存，延长输入时直接复用未加句尾分的路径。
+                    if (edge.end == n)
+                        finals.emplace_back(next.score +
+                                                options.character_weight * character->states[next.character_state].end,
+                                            int(column.size()));
+                    else if (next.score <= floors[edge.end])
+                        continue;
+                }
                 next.prev_idx = hi;
                 next.word = edge.word;
                 next.key = edge.key;
-                columns[edge.end].push_back(std::move(next));
+                column.push_back(std::move(next));
+                if (character && edge.end != n && options.beam > 0 && column.size() >= size_t(options.beam) * 3)
+                {
+                    keep_beam(column, options.beam);
+                    floors[edge.end] = column.back().score;
+                }
             }
         }
     }
@@ -365,7 +399,10 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
         cache->syllables.assign(syllables.begin(), syllables.end() - 1);
     if (final_col.empty())
         return {};
-    std::sort(final_col.begin(), final_col.end(), [](const Hyp &a, const Hyp &b) { return a.score > b.score; });
+    if (character)
+        std::sort(finals.begin(), finals.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    else
+        std::sort(final_col.begin(), final_col.end(), [](const Hyp &a, const Hyp &b) { return a.score > b.score; });
     const int take = (std::min)(options.nbest, static_cast<int>(final_col.size()));
 
     std::vector<LatticePath> paths;
@@ -374,9 +411,9 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
     for (int i = 0; i < static_cast<int>(final_col.size()) && static_cast<int>(paths.size()) < take; ++i)
     {
         LatticePath path;
-        path.log_prob = final_col[static_cast<size_t>(i)].score;
+        path.log_prob = character ? finals[i].first : final_col[static_cast<size_t>(i)].score;
         int pos = static_cast<int>(n);
-        int idx = i;
+        int idx = character ? finals[i].second : i;
         std::vector<std::string> keys;
         while (pos > 0 && idx >= 0)
         {
@@ -400,7 +437,46 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
             continue;
         paths.push_back(std::move(path));
     }
-    if (cache)
+    // 混拼逐边查万象代价高，只给入围整句打一次搭配分。纯简拼缺少完整读音，再提高字模型权重。
+    // 两种输入共用同一套前缀分数，后续补全音节时不必作废整个缓存。
+    if (mixed)
+    {
+        const bool pure = std::none_of(syllables.begin(), syllables.end(), [](const std::string &s) {
+            return s.size() > 1 && intact_pinyin_set().count(s);
+        });
+        for (auto &path : paths)
+        {
+            if (options.collocation_scorer && options.collocation_weight > 0)
+            {
+                std::string tail;
+                for (size_t i = 0; i < path.words.size(); ++i)
+                {
+                    const auto &word = path.words[i];
+                    const bool rear = i + 1 == path.words.size();
+                    path.log_prob += options.collocation_weight * options.collocation_scorer(tail, word, rear);
+                    if (!rear)
+                        tail = tail_codepoints(tail + word, kCollocationTailCodepoints);
+                }
+            }
+            if (pure)
+            {
+                uint32_t state = 1;
+                double score = 0;
+                for (auto c : utf8::utf8to16(path.sentence))
+                    score += character->step(state, c);
+                path.log_prob += (3.0 - options.character_weight) * (score + character->states[state].end);
+            }
+        }
+        std::stable_sort(paths.begin(), paths.end(),
+                         [](const LatticePath &a, const LatticePath &b) { return a.log_prob > b.log_prob; });
+    }
+    if (cache && character && !collocation)
+    {
+        keep_beam(final_col, options.beam);
+        final_col.shrink_to_fit();
+        cache->syllables.push_back(syllables.back());
+    }
+    else if (cache)
         columns.pop_back();
     return paths;
 }

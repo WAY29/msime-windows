@@ -13,6 +13,7 @@
 
 namespace quanpin
 {
+struct CharacterModel;
 
 // Phrase-graph + Viterbi beam search over dictionary spans.
 // The graph (which words can cover which syllable spans) comes from the
@@ -109,6 +110,7 @@ struct LatticePrefixCache
         std::string key;
         ngram::State state;
         std::string collocation_tail;
+        uint32_t character_state = 1;
     };
     Segments syllables;
     std::vector<std::vector<Hyp>> columns;
@@ -183,6 +185,8 @@ struct WordLatticeOptions
     // 仅全拼混输。每条边都带词库读音，选词消耗输入码，学习使用完整读音。
     bool allow_jianpin_segments = false;
     LatticePrefixCache *prefix_cache = nullptr;
+    const CharacterModel *character_model = nullptr;
+    double character_weight = 0;
 };
 
 // Optional second opinion on the decoded n-best, applied before the paths become candidates.

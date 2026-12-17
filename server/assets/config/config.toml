@@ -101,6 +101,8 @@ sentence_google = true
 sentence_neural_desktop = false
 # 神经网络模型整句（速度优先 / keyboard）：同上；与 desktop 同时开启时各自独立给出结果
 sentence_neural_keyboard = true
+# 全拼模式的四元字模型，需开启 Trigram 并安装 models/char4/zh-chat.fast
+sentence_char4 = false
 # 实验：用轻量神经模型结合最近上屏的前文，重排完整拼音对应的前 32 个词库候选（含单字与词组）
 context_candidate_rerank = false
 # 长词前缀补全：首选已是 prefix_completion_min_chars 个字以上、覆盖整串输入的词时，从词库里找以它开头的

@@ -288,6 +288,18 @@ bool SetConfiguredAssocSentenceWordLattice(bool enabled)
     return true;
 }
 
+bool GetConfiguredAssocSentenceChar4()
+{
+    return g_assoc_sentence_char4;
+}
+bool SetConfiguredAssocSentenceChar4(bool enabled)
+{
+    if (!WriteConfiguredValue("association", "sentence_char4", enabled ? "true" : "false"))
+        return false;
+    g_assoc_sentence_char4 = enabled;
+    return true;
+}
+
 bool GetConfiguredAssocSentenceGoogle()
 {
     return g_assoc_sentence_google;

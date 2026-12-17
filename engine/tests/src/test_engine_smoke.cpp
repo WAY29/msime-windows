@@ -3,6 +3,7 @@
 #include "../../english/english_dictionary.h"
 #include "../../japanese/romaji_converter.h"
 #include "../../neural/neural_decoder.h"
+#include "../../quanpin/char_fourgram.h"
 #include "../../quanpin/quanpin_query.h"
 #include "../../quanpin/word_lattice.h"
 #include "../../user_dictionary/user_dictionary_journal.h"
@@ -373,11 +374,65 @@ int run_test()
         }
     }
 
+    {
+        // 「好」只在句尾优先。续打时要沿用不含句尾分的前缀。
+        quanpin::CharacterModel model;
+        model.states.resize(3);
+        model.edges.resize(65536);
+        model.symbols.resize(65536);
+        model.edges[u'好'] = {2, -2.0f};
+        model.edges[u'号'] = {0, -1.0f};
+        model.states[2].end = 2.0f;
+        const auto lookup = [](const quanpin::Segments &span) {
+            std::vector<quanpin::LatticeLexeme> rows;
+            if (span.size() == 1 && span.front() == "h")
+                rows = {{"hao", "好", 1}, {"hao", "号", 1}, {"hao", "\xff", 1}};
+            else if (span.size() == 1)
+                rows = {{"ma", "吗", 1}};
+            return rows;
+        };
+        quanpin::WordLatticeOptions options;
+        options.character_model = &model;
+        options.character_weight = 1;
+        options.beam = 1;
+        quanpin::LatticePrefixCache cache;
+        for (const std::string key : {"h", "h'm", "h", "m'h", "m'h'm"})
+        {
+            const auto syllables = quanpin::split_segments(key);
+            options.prefix_cache = nullptr;
+            const auto expected = quanpin::decode_word_lattice(syllables, lookup, options);
+            options.prefix_cache = &cache;
+            const auto actual = quanpin::decode_word_lattice(syllables, lookup, options);
+            if (actual.empty() || expected.empty() || actual.front().sentence != expected.front().sentence ||
+                actual.front().log_prob != expected.front().log_prob ||
+                (key == "h" && actual.front().sentence != "好") || (key == "h'm" && actual.front().sentence != "号吗"))
+                throw std::runtime_error("Character model reused an end-of-sentence score after editing " + key);
+        }
+
+        // 纯简拼改成混拼后，已缓存列不能带入额外的纯简拼权重或万象句尾分。
+        cache = {};
+        options.beam = 4;
+        options.allow_jianpin_segments = true;
+        options.collocation_weight = 0.3;
+        options.collocation_scorer = [](std::string_view tail, std::string_view word, bool rear) {
+            return tail == "好" && word == "吗" && rear ? 8.0 : 0.0;
+        };
+        quanpin::decode_word_lattice({"h", "m"}, lookup, options);
+        const auto mixed = quanpin::decode_word_lattice({"h", "ma"}, lookup, options);
+        options.prefix_cache = nullptr;
+        const auto fresh = quanpin::decode_word_lattice({"h", "ma"}, lookup, options);
+        if (mixed.empty() || fresh.empty() || mixed.front().sentence != "好吗" ||
+            mixed.front().log_prob != fresh.front().log_prob)
+            throw std::runtime_error("Mixed input must rescore the final paths without changing cached prefix scores.");
+    }
+
     const auto unique_suffix = std::to_string(std::chrono::high_resolution_clock::now().time_since_epoch().count());
     const std::filesystem::path data_directory =
         std::filesystem::temp_directory_path() / std::filesystem::u8path("metasequoia-engine-词库-" + unique_suffix);
     metasequoia::test::ScopedDataDirectoryCleanup cleanup(data_directory);
     std::filesystem::create_directories(data_directory);
+    if (quanpin::CharacterModel::installed(data_directory))
+        throw std::runtime_error("A missing character model was reported as installed.");
 #ifdef _WIN32
     if (_wputenv_s(L"METASEQUOIA_IME_DATA_DIR", data_directory.c_str()) != 0)
 #else

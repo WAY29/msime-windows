@@ -3,6 +3,7 @@
 #include "input_session.h"
 #include "engine/common/helpcode_utils.h"
 #include "engine/core/input_session.h"
+#include "engine/core/sentence_association_options.h"
 
 // 模型包的确定性布局解析：<DataDir>/models/<id>/<id>.gram。配置 id 留空 = 未选择任何
 // 模型，解析返回空串；文件缺席同样返回空串，调用方按整句加成全关处理。定义在
@@ -93,6 +94,7 @@ class EngineInputSession : public IInputSession
     void ApplyConfiguration();
     const metasequoia::RuntimePaths paths_;
     metasequoia::InputSession session_;
+    std::optional<std::shared_ptr<const quanpin::CharacterModel>> character_model_;
     std::string helpcode_schema_;
     HelpcodeUtils::SharedKeymap helpcode_keymap_;
 };
