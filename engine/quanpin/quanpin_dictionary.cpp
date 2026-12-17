@@ -381,6 +381,13 @@ bool literal_jianpin_match(const WordItem &item, const std::string &raw_input)
            quanpin::literal_jianpin_pinyin_match(raw_input, item.pinyin, item.canonical_pinyin);
 }
 
+bool is_jianpin_sentence(const WordItem &item, const std::string &raw_input)
+{
+    return item.sentence_association && item.canonical_pinyin != item.pinyin &&
+           remove_delimiters(item.pinyin) == remove_delimiters(raw_input) &&
+           !quanpin::has_only_complete_pinyin_segments(quanpin::split_segments(item.pinyin));
+}
+
 // 读音就是 key 这条切分的行（整键块）。整句行按敲的读音（pinyin）认：词格整句的
 // canonical_pinyin 是它实际走的读音，开着模糊音时可能与切分不同（min 走成 ming）。
 bool reads_full_key(const WordItem &item, const std::string &key)
@@ -602,7 +609,8 @@ std::vector<WordItem> QuanpinDictionary::query_exact(const std::string &raw_inpu
         for (const auto &item : literal)
         {
             if (promotes_literal_whole_word &&
-                (literal_mixed_match(item, raw_input) || literal_jianpin_match(item, raw_input)))
+                (literal_mixed_match(item, raw_input) || literal_jianpin_match(item, raw_input) ||
+                 is_jianpin_sentence(item, raw_input)))
                 literal_mixed.push_back(item);
         }
         append_unique_words(result, literal);
@@ -802,9 +810,13 @@ std::vector<WordItem> QuanpinDictionary::query_exact(const std::string &raw_inpu
     else
     {
         result = query_series(raw_input, pinyin_segmentation_, segments);
+        // 允许「该怎么办」保留待输入的尾音 q，但「我装修」不能挤到「我在休假」之前。
+        const bool composed = !result.empty() && is_jianpin_sentence(result.front(), raw_input);
         for (const auto &item : result)
         {
-            if (promotes_literal_whole_word && literal_mixed_match(item, raw_input))
+            const auto match = literal_mixed_match(item, raw_input);
+            if (promotes_literal_whole_word && match &&
+                (match == 1 || !composed || result.front().word.compare(0, item.word.size(), item.word) == 0))
                 literal_mixed.push_back(item);
         }
         if (!alternative_segmentations.empty())
@@ -979,12 +991,24 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         result.insert(result.end(), partial_result.begin(), partial_result.end());
     }
 
-    // 含 t、k 这类单字母段的切分（maiyijiantxu 的 mai'yi'jian't'xu）平时不解整句：那些段只是简拼，
-    // 词格查不出能覆盖它们的词。它们都落在某个字母词里时，词格能借字母词把整串解通。
-    // Google 解码器会把这些字母当声母另行猜读音，只给全是完整音节的输入用。
     const bool complete_segments = quanpin::has_only_complete_pinyin_segments(segments);
     const bool latin_segments = !complete_segments && latin_words()->covers_incomplete_segments(segments);
-    if (segments.size() >= 2 && (complete_segments || latin_segments))
+    // 末尾一个未打完的音节留给前缀查询。只有句中出现简拼、且没有整串词库命中时才展开。
+    const bool jianpin_segments =
+        !complete_segments && !latin_segments && segments.size() >= 3 &&
+        segments.size() <= quanpin::kMaxFaultSlotCount &&
+        std::any_of(segments.begin(), segments.end() - 1,
+                    [](const std::string &s) { return !quanpin::intact_pinyin_set().count(s); }) &&
+        std::all_of(segments.begin(), segments.end(),
+                    [](const std::string &s) {
+                        return quanpin::intact_pinyin_set().count(s) || s == "ch" || s == "sh" || s == "zh" ||
+                               (s.size() == 1 && quanpin::prefix_pinyin_set().count(s));
+                    }) &&
+        std::none_of(result.begin(), result.end(), [&](const WordItem &item) {
+            return item.pinyin == segmentation &&
+                   (item.source == CandidateSource::Database || item.source == CandidateSource::UserDatabase);
+        });
+    if (segments.size() >= 2 && (complete_segments || latin_segments || jianpin_segments))
     {
         // 两条整句来源各出一句：词格（kenlm 三元模型打分）在前，Google 解码器在后。
         // 词格换成 sc.lm 之后整体比 Google 那条准，所以由它占首位；Google 那条保留，
@@ -1056,6 +1080,7 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         lattice_options.show_next_on_duplicate = sentence_association_.show_next_on_duplicate;
         lattice_options.language_model = language_model_;
         lattice_options.allow_latin_segments = latin_segments;
+        lattice_options.allow_jianpin_segments = jianpin_segments;
         // 万象语法模型的搭配项：逐边叠加字级搭配分，与三元模型在同一 Viterbi 里竞争。
         // query() 是自然对数域，乘 kLnToLog10 换到词格的 log10 域；六参数来自配置。
         if (has_collocation)
@@ -1069,9 +1094,9 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         }
         if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
         {
-            quanpin::merge_lattice_candidates(result, segments, lattice_lookup(lattice_options.span_limit),
-                                              segmentation.empty() ? raw_input : segmentation, lattice_options,
-                                              neural_rerankers);
+            quanpin::merge_lattice_candidates(
+                result, segments, lattice_lookup(lattice_options.span_limit, !jianpin_segments, jianpin_segments),
+                segmentation.empty() ? raw_input : segmentation, lattice_options, neural_rerankers);
         }
     }
 
@@ -1709,6 +1734,12 @@ std::vector<WordItem> QuanpinDictionary::arbitrate_fault_slots(const std::string
     {
         return result;
     }
+    // 长串简拼已经命中整词时，不能让纠错接管它的读音和首选。
+    if (std::any_of(result.begin(), result.end(), [&](const WordItem &item) {
+            return literal_jianpin_match(item, raw_input) || literal_mixed_match(item, raw_input) == 1 ||
+                   is_jianpin_sentence(item, raw_input);
+        }))
+        return result;
 
     quanpin::WordLatticeOptions options;
     options.language_model = language_model_;
@@ -1869,6 +1900,12 @@ std::vector<WordItem> QuanpinDictionary::arbitrate_fault_slots(const std::string
                                 }
                                 break;
                             case quanpin::FaultSlotKind::SingleInitial:
+                                // 区间扫描仅约束了第一个简拼槽，后续槽也要逐一核对首字母。
+                                if (reading.empty() || reading.front() != slot.raw_text.front())
+                                {
+                                    valid = false;
+                                    break;
+                                }
                                 if (reading != slot.raw_text)
                                 {
                                     penalty += kJianpinExpandPenaltyLog;
@@ -2481,7 +2518,7 @@ void QuanpinDictionary::reset_cache()
     latin_words_stale_ = true;
 }
 
-quanpin::WordLatticeLookup QuanpinDictionary::lattice_lookup(int limit, bool with_fuzzy)
+quanpin::WordLatticeLookup QuanpinDictionary::lattice_lookup(int limit, bool with_fuzzy, bool with_jianpin)
 {
     const auto fuzzy = with_fuzzy ? fuzzy_pinyin_ : metasequoia::FuzzyPinyinOptions{};
     if (!char_reading_totals_)
@@ -2496,10 +2533,13 @@ quanpin::WordLatticeLookup QuanpinDictionary::lattice_lookup(int limit, bool wit
         quanpin::prepend_latin_lexemes(*latin, span, language_model_, rows);
         return rows;
     };
-    return [this, lookup = std::move(lookup), limit, fuzzy](const quanpin::Segments &span) {
+    return [this, lookup = std::move(lookup), limit, fuzzy, with_jianpin](const quanpin::Segments &span) {
         // 超过上限整体清掉，免得一次长时间输入把内存撑大（同双拼的 direct_span_cache_）。
         constexpr std::size_t kLatticeSpanCacheLimit = 8192;
         std::string key = quanpin::join_segments(span);
+        const bool expand = with_jianpin && !quanpin::has_only_complete_pinyin_segments(span);
+        if (expand)
+            key += "#jp";
         key.push_back('#');
         key += std::to_string(limit);
         if (fuzzy.rules)
@@ -2513,7 +2553,8 @@ quanpin::WordLatticeLookup QuanpinDictionary::lattice_lookup(int limit, bool wit
             {
                 lattice_span_cache_.clear();
             }
-            found = lattice_span_cache_.emplace(std::move(key), lookup(span)).first;
+            auto rows = expand ? quanpin::query_jianpin_span(span, db_, statement_cache_, limit) : lookup(span);
+            found = lattice_span_cache_.emplace(std::move(key), std::move(rows)).first;
         }
         return found->second;
     };

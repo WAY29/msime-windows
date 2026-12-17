@@ -44,8 +44,7 @@ namespace quanpin
 //
 // merge_lattice_candidates only runs at 2+ complete syllables. Single-syllable
 // keys are fully covered by exact SQLite lookup. Abbreviated quanpin segments
-// (g'k't) are rejected so WordItem.canonical_pinyin stays a complete
-// pronunciation.
+// require an explicit lookup that supplies complete dictionary readings.
 //
 // Lattice WordItem.weight is log_prob * 1000 and is often negative. List
 // order is the ranking; do not sort these rows by weight.
@@ -163,6 +162,8 @@ struct WordLatticeOptions
     // 切分里有 t、k 这类单字母段、且它们都能被字母词（latin_words）覆盖时由调用方置位：
     // merge_lattice_candidates 平时只接受全是完整音节的切分，置位后也解这条切分。
     bool allow_latin_segments = false;
+    // 仅全拼混输。每条边都带词库读音，选词消耗输入码，学习使用完整读音。
+    bool allow_jianpin_segments = false;
 };
 
 // Optional second opinion on the decoded n-best, applied before the paths become candidates.

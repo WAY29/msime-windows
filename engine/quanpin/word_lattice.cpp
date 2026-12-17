@@ -499,7 +499,8 @@ void merge_lattice_candidates(std::vector<WordItem> &candidates, const Segments 
 {
     if (!lookup || syllables.size() < 2)
         return;
-    if (!options.allow_latin_segments && !has_only_complete_pinyin_segments(syllables))
+    if (!options.allow_latin_segments && !options.allow_jianpin_segments &&
+        !has_only_complete_pinyin_segments(syllables))
         return;
 
     auto paths =
@@ -635,6 +636,8 @@ void merge_lattice_candidates(std::vector<WordItem> &candidates, const Segments 
     if (unigram_consensus)
     {
         promoted_unigram = std::move(*unigram_position);
+        if (options.allow_jianpin_segments && paths.front().sentence == promoted_unigram->word)
+            promoted_unigram->canonical_pinyin = paths.front().key;
         candidates.erase(unigram_position);
     }
 

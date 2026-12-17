@@ -1374,6 +1374,45 @@ std::vector<KeyedQueryItem> query_exact_segmentations_keyed_flat(
     return result;
 }
 
+std::vector<LatticeLexeme> query_jianpin_span(const Segments &span, sqlite3 *db,
+                                              std::unordered_map<std::string, sqlite3_stmt *> &statement_cache,
+                                              int limit)
+{
+    const auto table = build_table_name_impl(span);
+    if (!db || table.empty() || limit <= 0)
+        return {};
+
+    // jp 的等值条件限定每个音节的首字母和音节数。先筛掉不匹配的全拼段和翘舌声母，
+    // 再截取高频行，避免 z'wen 的「中文」被 z'wei 等高频词挤出查询窗口。
+    std::string pattern;
+    bool initials_only = true;
+    for (const auto &piece : span)
+    {
+        if (piece.size() != 1 || intact_pinyin_set().count(piece))
+            initials_only = false;
+        if (!pattern.empty())
+            pattern.push_back('\'');
+        pattern += piece;
+        if (intact_pinyin_set().count(piece) == 0)
+        {
+            if (piece.size() != 1 && !is_two_letter_initial(piece))
+                return {};
+            pattern.push_back('*');
+        }
+    }
+    const std::string sql = "SELECT key,value,weight FROM \"" + table + "\" WHERE jp=?1";
+    const auto jp = segments_to_jianpin_impl(span);
+    auto rows = initials_only
+                    ? run_keyed_query(db, statement_cache, sql + " ORDER BY weight DESC LIMIT ?2", jp, limit)
+                    : run_keyed_query(db, statement_cache, sql + " AND key GLOB ?2 ORDER BY weight DESC LIMIT ?3", jp,
+                                      pattern, limit);
+    std::vector<LatticeLexeme> result;
+    result.reserve(rows.size());
+    for (auto &row : rows)
+        result.push_back({std::move(row.key), std::move(row.value), row.weight});
+    return result;
+}
+
 std::vector<KeyedQueryItem> query_key_range_keyed(sqlite3 *db,
                                                   std::unordered_map<std::string, sqlite3_stmt *> &statement_cache,
                                                   const std::string &table, const std::string &lower,

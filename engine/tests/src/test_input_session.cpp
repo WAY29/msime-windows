@@ -501,6 +501,62 @@ void run_microsoft_umlaut_session_tests(const std::filesystem::path &data_direct
     std::filesystem::remove_all(directory);
 }
 
+void run_jianpin_sentence_tests(const std::filesystem::path &data_directory)
+{
+    const auto directory = data_directory / "jianpin-sentence";
+    std::filesystem::create_directories(directory);
+    {
+        Database database(directory / "msime.db");
+        database.execute("CREATE TABLE tbl_2_e(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_e VALUES('e''wen','ew','俄文',100);"
+                         "CREATE TABLE tbl_3_f(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_3_f VALUES('fan''yi''cheng','fyc','翻译成',100);"
+                         "INSERT INTO tbl_3_f VALUES('fan''ying''chu','fyc','反映出',10000);"
+                         "CREATE TABLE tbl_2_z(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_z VALUES('zhong''wen','zw','中文',100);"
+                         "INSERT INTO tbl_2_z VALUES('zuo''wei','zw','作为',10000);"
+                         "CREATE TABLE tbl_5_y(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_5_y VALUES('you''mei''you''ke''neng','ymykn','有没有可能',100);"
+                         "INSERT INTO tbl_5_y VALUES('ying''gai''ye''ke''yi','ygyky','应该也可以',10000);"
+                         "CREATE TABLE tbl_2_y(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_y VALUES('ying''gai','yg','应该',10000);"
+                         "CREATE TABLE tbl_1_y(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_y VALUES('ye','y','也',10000);"
+                         "CREATE TABLE tbl_2_k(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_k VALUES('ke''yi','ky','可以',10000);");
+    }
+    const metasequoia::RuntimePaths paths{directory, directory, directory, directory};
+    metasequoia::InputSession session(SchemeType::Quanpin, 0, false, true, false, paths);
+    type(session, "ewenfanyiczwen");
+    require(find_candidate_index(session, "俄文翻译成中文") == session.candidates().size(),
+            "Sentence switches off must keep jianpin lookup dictionary-only.");
+    SentenceAssociationOptions association;
+    association.word_lattice = true;
+    session.set_sentence_association(association);
+    for (const char *input : {"ewenfanyiczwen", "ewenfanyichzhwen"})
+    {
+        session.reset_state();
+        type(session, input);
+        require(candidate_index(session, "俄文翻译成中文") == 0, "Mixed initials must compose across words.");
+        const auto &head = session.candidates().front();
+        require(head.canonical_pinyin == "e'wen'fan'yi'cheng'zhong'wen" && head.sentence_association &&
+                    head.corrected_from.empty(),
+                "A mixed sentence must carry its full reading without being a correction.");
+        require(session.select_candidate(0).commit == "俄文翻译成中文" && session.preedit().empty(),
+                "A mixed sentence must consume the typed keys once.");
+    }
+    for (const unsigned mask : {0u, quanpin::kAutocorrectTransposition | quanpin::kAutocorrectNeighbor})
+    {
+        session.reset_state();
+        session.set_quanpin_autocorrect_types(mask);
+        type(session, "ymykn");
+        require(candidate_index(session, "有没有可能") == 0 && session.candidates().front().corrected_from.empty(),
+                "A literal initials match must precede sentence guesses and typo repairs.");
+        require(find_candidate_index(session, "应该也可以") == session.candidates().size(),
+                "A two-syllable expansion must honor both initials.");
+    }
+}
+
 void run_autocorrect_mixed_jianpin_tests(const std::filesystem::path &data_directory)
 {
     const auto directory = data_directory / "autocorrect-mixed-jianpin";
@@ -3407,6 +3463,7 @@ int run_test()
     run_microsoft_umlaut_session_tests(data_directory);
     run_word_final_helpcode_lifecycle_tests(data_directory);
     run_caret_prefix_session_tests(data_directory);
+    run_jianpin_sentence_tests(data_directory);
     run_autocorrect_mixed_jianpin_tests(data_directory);
     run_literal_mixed_pinyin_tests(data_directory);
     run_single_letter_candidate_order_tests(data_directory);

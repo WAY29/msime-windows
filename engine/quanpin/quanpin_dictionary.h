@@ -185,7 +185,7 @@ class QuanpinDictionary
     // 几种字面切分、主切与纠错读法之间也大量共用跨度，不缓存就一遍遍打同样的 SQL。结果与
     // 直查逐行相同；随 reset_cache 清空（词库被写或换了开关时）。with_fuzzy 为假时不收模糊读音，
     // 见 lattice_best_path。
-    quanpin::WordLatticeLookup lattice_lookup(int limit, bool with_fuzzy = true);
+    quanpin::WordLatticeLookup lattice_lookup(int limit, bool with_fuzzy = true, bool with_jianpin = false);
     // 字母词表，第一次用到时从 db_ 载入，词库被写过后重读（见 quanpin::refresh_latin_words）。
     // 调用方按值拿着用完：重读换掉的旧表要等手上这份放掉才释放。
     std::shared_ptr<const quanpin::LatinWords> latin_words();

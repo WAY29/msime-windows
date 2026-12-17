@@ -86,6 +86,11 @@ std::vector<KeyedQueryItem> query_exact_segmentations_keyed_flat(
     const std::vector<Segments> &segmentations, sqlite3 *db,
     std::unordered_map<std::string, sqlite3_stmt *> &statement_cache, int limit = 128);
 
+// 仅用于含声母简拼的词格跨度。全拼段精确匹配，简拼段只展开本声母。
+std::vector<LatticeLexeme> query_jianpin_span(const Segments &span, sqlite3 *db,
+                                              std::unordered_map<std::string, sqlite3_stmt *> &statement_cache,
+                                              int limit);
+
 // 键区间扫描：返回 table 里 key ∈ [lower, upper) 的行（按权重降序，至多 limit 行）。
 // 容错词格用它现算简拼展开候选：行键在展开槽位上以某字母开头，展开出的全拼音节
 // 从行键解析——候选集合来自词库真实命中，天然有界（行数由 limit 截断）。
