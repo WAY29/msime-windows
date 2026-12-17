@@ -43,39 +43,17 @@ const int MOVETO_BOTTOM = -1;
 HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId,
                                                   const std::wstring &prefetchedText)
 {
-    HRESULT hr = S_OK;
-
     CStringRange keyStrokebuffer = _pCompositionProcessorEngine->GetKeystrokeBuffer();
     DWORD_PTR keystrokeBufLen = keyStrokebuffer.GetLength();
-    DWORD_PTR candidateLen = keystrokeBufLen;
-    CStringRange candidateString(keyStrokebuffer);
-    const std::wstring &pendingCommitCandidate = prefetchedText;
 
     // _pCandidateListUIPresenter is null in uwp/metro apps; the commit path below does not
     // need it, so there is nothing to branch on here.
 
-    if (candidateLen)
+    if (keystrokeBufLen)
     {
-        if (!pendingCommitCandidate.empty())
+        if (!prefetchedText.empty())
         {
-            if (pendingCommitCandidate.find(L'\n') != std::wstring::npos)
-            {
-                // 多行快捷短语：整段塞进组合后 Chromium 系宿主（QQ、Electron）会重排内容。
-                return _CommitMultilineCandidate(ec, pContext, pendingCommitCandidate);
-            }
-            candidateString.Set(pendingCommitCandidate.c_str(), pendingCommitCandidate.length());
-            hr = _InsertTextToComposition(ec, pContext, &candidateString);
-            if (FAILED(hr))
-            {
-                hr = _AddComposingAndChar(ec, pContext, &candidateString);
-            }
-            if (FAILED(hr))
-            {
-                return hr;
-            }
-
-            _HandleCompleteCommitFirst(ec, pContext);
-            return hr;
+            return _CommitCandidateText(ec, pContext, prefetchedText);
         }
 
         UINT serverMsgType = Global::DataFromServerMsgType::OutofRange;
@@ -110,7 +88,7 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
         }
         if (serverMsgType == Global::DataFromServerMsgType::OutofRange) // Candidate index out of range
         {
-            return hr;
+            return S_OK;
         }
         else if (serverMsgType == Global::DataFromServerMsgType::Normal) // 只有正常情况下才会上屏
         {
@@ -127,20 +105,7 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
             }
             GlobalIme::word_for_creating_word = L"";
             GlobalIme::pending_create_word_preedit.clear();
-            if (commitText.find(L'\n') != std::wstring::npos)
-            {
-                return _CommitMultilineCandidate(ec, pContext, commitText);
-            }
-            candidateString.Set(commitText.c_str(), commitText.length());
-            hr = _InsertTextToComposition(ec, pContext, &candidateString);
-            if (FAILED(hr))
-            {
-                hr = _AddComposingAndChar(ec, pContext, &candidateString);
-            }
-            if (FAILED(hr))
-            {
-                return hr;
-            }
+            return _CommitCandidateText(ec, pContext, commitText);
         }
         /* 处理造词的逻辑 */
         else if (serverMsgType == Global::DataFromServerMsgType::NeedToCreateWord)
@@ -150,13 +115,11 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
             {
                 (void)_ApplyCreatingWordPayload(ec, pContext, payload);
             }
-            return hr;
+            return S_OK;
         }
     }
 
-    _HandleCompleteCommitFirst(ec, pContext);
-
-    return hr;
+    return _HandleCompleteCommitFirst(ec, pContext);
 }
 
 //+---------------------------------------------------------------------------

@@ -1502,6 +1502,34 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
     return hr;
 }
 
+HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text)
+{
+    if (text.find(L'\n') != std::wstring::npos)
+    {
+        return _CommitMultilineCandidate(ec, pContext, text);
+    }
+
+    CStringRange candidate;
+    candidate.Set(text.c_str(), text.length());
+    const uint64_t epoch = _CaptureCompositionEpoch();
+    HRESULT hr = _InsertTextToComposition(ec, pContext, &candidate);
+    // SetText 可重入 OnCompositionTerminated。宿主已经接管旧组合时，即使返回失败，
+    // 也不能把同一候选再写到当前选区，或结束回调中新建的组合。
+    if (FAILED(hr) && _IsCompositionEpochCurrent(epoch))
+    {
+        hr = _AddComposingAndChar(ec, pContext, &candidate);
+    }
+    if (!_IsCompositionEpochCurrent(epoch))
+    {
+        return S_OK;
+    }
+    if (SUCCEEDED(hr))
+    {
+        _HandleCompleteCommitFirst(ec, pContext);
+    }
+    return hr;
+}
+
 HRESULT CMetasequoiaIME::_CommitMultilineCandidate(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text)
 {
     // 组合里的预编辑不是要上屏的内容：先清空并结束组合，剩下的就是普通的文档写入。
@@ -1564,6 +1592,7 @@ HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfConte
         return E_FAIL;
     }
 
+    const uint64_t epoch = _CaptureCompositionEpoch();
     ITfRange *pRangeComposition = nullptr;
     HRESULT hr = _pComposition->GetRange(&pRangeComposition);
     if (FAILED(hr) || pRangeComposition == nullptr)
@@ -1572,7 +1601,7 @@ HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfConte
     }
 
     hr = SafeRangeSetText(pRangeComposition, ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr) && _IsCompositionEpochCurrent(epoch))
     {
         TF_SELECTION tfSelection;
         pRangeComposition->Collapse(ec, TF_ANCHOR_END);

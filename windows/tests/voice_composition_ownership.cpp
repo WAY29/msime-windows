@@ -1,6 +1,7 @@
 // Production write/cancel bodies run with an in-memory text store. No windows or installed TIP.
 #include <windows.h>
 #include <msctf.h>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -9,6 +10,8 @@ struct TestRange
 {
     std::wstring text;
     std::function<void()> duringWrite;
+    int writes = 0;
+    HRESULT writeResult = S_OK;
     HRESULT Collapse(TfEditCookie, TfAnchor)
     {
         return S_OK;
@@ -33,6 +36,7 @@ struct TestSelection
 struct TestContext
 {
     TestRange range;
+    int selections = 0;
     HRESULT GetSelection(TfEditCookie, ULONG, ULONG, TestSelection *selection, ULONG *fetched)
     {
         selection->range = &range;
@@ -46,6 +50,7 @@ struct TestContext
     }
     HRESULT SetSelection(TfEditCookie, ULONG, TestSelection *)
     {
+        ++selections;
         return S_OK;
     }
 };
@@ -99,10 +104,11 @@ void QueueStatisticsEvent(int)
 } // namespace MsimeStats
 HRESULT SafeRangeSetText(TestRange *range, TfEditCookie, DWORD, const wchar_t *text, LONG length)
 {
+    ++range->writes;
     range->text.assign(text, length);
     if (range->duringWrite)
         range->duringWrite();
-    return S_OK;
+    return range->writeResult;
 }
 
 class CMetasequoiaIME
@@ -116,6 +122,20 @@ class CMetasequoiaIME
     int _gaDisplayAttributeInput = 0;
     int cancels = 0;
     int commits = 0;
+    uint64_t epoch = 1;
+    uint64_t _CaptureCompositionEpoch() const
+    {
+        return epoch;
+    }
+    bool _IsCompositionEpochCurrent(uint64_t expected) const
+    {
+        return epoch == expected;
+    }
+    HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &);
+    HRESULT _CommitMultilineCandidate(TfEditCookie, TestContext *, const std::wstring &)
+    {
+        return E_NOTIMPL;
+    }
     HRESULT _AddComposingAndChar(TfEditCookie, TestContext *, CStringRange *, bool = false);
     HRESULT _AddCharAndFinalize(TfEditCookie, TestContext *, CStringRange *, bool = false);
     HRESULT _InsertTextToComposition(TfEditCookie, TestContext *, CStringRange *);
@@ -125,6 +145,7 @@ class CMetasequoiaIME
     HRESULT _HandleCancelVoiceComposition(TfEditCookie, TestContext *);
     void _StartComposition(TestContext *context)
     {
+        ++epoch;
         composition.range = &context->range;
         _pComposition = &composition;
     }
@@ -167,6 +188,36 @@ int main()
         std::cout << (ok ? "PASS " : "FAIL ") << label << '\n';
         failures += !ok;
     };
+    for (const HRESULT result : {S_OK, E_FAIL})
+    {
+        for (const bool restart : {false, true})
+        {
+            CMetasequoiaIME ime;
+            TestContext previous, next;
+            ime._StartComposition(&previous);
+            previous.range.writeResult = result;
+            previous.range.duringWrite = [&] {
+                ime._pComposition = nullptr;
+                ++ime.epoch;
+                if (restart)
+                    ime._StartComposition(&next);
+            };
+            check(ime._CommitCandidateText(0, &previous, L"test") == S_OK && previous.range.writes == 1 &&
+                      previous.selections == 0 && next.range.writes == 0 && ime.commits == 0 &&
+                      (restart ? ime._pComposition && ime._pComposition->range == &next.range : !ime._pComposition),
+                  "host termination during commit never replays a candidate or finalizes a newer composition");
+        }
+    }
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        for (int i = 1; i <= 2; ++i)
+        {
+            ime._StartComposition(&target);
+            check(ime._CommitCandidateText(0, &target, L"test") == S_OK && target.range.writes == i && ime.commits == i,
+                  "separate selections of the same candidate must each commit once");
+        }
+    }
     // Cover each ordinary write entry, including candidate/punctuation and explicit commits.
     for (int entry = 0; entry != 4; ++entry)
     {
