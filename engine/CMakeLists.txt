@@ -340,6 +340,8 @@ if(BUILD_TESTING)
     # Per-keystroke latency against the real dictionaries; run by hand, not by ctest.
     add_executable(bench_input_session tests/src/bench_input_session.cpp)
     target_link_libraries(bench_input_session PRIVATE MetasequoiaIme::Engine)
+    add_executable(bench_mixed tests/src/bench_mixed.cpp)
+    target_link_libraries(bench_mixed PRIVATE MetasequoiaIme::Engine)
 
     # Per-key latency with CPU / page-fault / disk-read attribution and the pressure modes that
     # reproduce a paging spike; run by hand, not by ctest. Win32-only: it reads the process's

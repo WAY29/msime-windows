@@ -34,6 +34,10 @@ jobs:
           add_executable(mixed-tests "${CMAKE_CURRENT_SOURCE_DIR}/../engine/tests/src/test_input_session.cpp")
           target_compile_definitions(mixed-tests PRIVATE METASEQUOIA_SKIP_FREQUENCY_TESTS)
           target_link_libraries(mixed-tests PRIVATE MetasequoiaIme::Engine)
+          add_executable(mixed-smoke "${CMAKE_CURRENT_SOURCE_DIR}/../engine/tests/src/test_engine_smoke.cpp")
+          target_link_libraries(mixed-smoke PRIVATE MetasequoiaIme::Engine)
+          add_executable(bench_mixed "${CMAKE_CURRENT_SOURCE_DIR}/../engine/tests/src/bench_mixed.cpp")
+          target_link_libraries(bench_mixed PRIVATE MetasequoiaIme::Engine)
           '@ | Add-Content server/CMakeLists.txt
           cmake -S server -B build -G 'Ninja Multi-Config' "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DBUILD_TESTING=OFF "-DMSIME_PRODUCT_VERSION_OVERRIDE=$env:VERSION"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -41,14 +45,23 @@ jobs:
         with:
           path: ${{ steps.deps.outputs.path }}
           key: ${{ steps.deps.outputs.key }}-complete
-      - name: Test input session and build Server
+      - name: Test input session and incremental decoding
         shell: pwsh
         run: |
-          cmake --build build --config Release --target mixed-tests --parallel
+          cmake --build build --config Release --target mixed-tests mixed-smoke bench_mixed --parallel
           if ($LASTEXITCODE) { throw 'Test build failed' }
           & ./build/bin/Release/mixed-tests.exe
           if ($LASTEXITCODE) { throw 'Input session tests failed' }
-          cmake --build build --config Release --target MetasequoiaImeServer --parallel
+          & ./build/bin/Release/mixed-smoke.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bench-mixed
+          if-no-files-found: error
+          path: |
+            build/bin/Release/bench_mixed.exe
+            build/bin/Release/sqlite3.dll
+      - name: Build Server
+        run: cmake --build build --config Release --target MetasequoiaImeServer --parallel
       - name: Package regular user Server
         shell: pwsh
         run: |

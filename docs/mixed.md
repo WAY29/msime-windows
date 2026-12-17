@@ -18,6 +18,16 @@
 
 在 fork 的 **Actions → Mixed pinyin → Run workflow** 选择 `mixed`。Windows 任务检出当前源码和子模块，读取本分支历史中最近的正式版标签，运行输入会话测试、构建 Server 并生成 `msime-…-x64` 安装包。产物在该次运行的 Artifacts 下载。手动构建不会发布 Release 或修改上游。若 Actions 已过期，重新运行即可。
 
+## 本地评测
+
+`bench-mixed` 是单独的评测工具。把 `msime.db`、`dict_pinyin.dat`、`sentence-model.safetensors`、`sc.lm` 和 `wanxiang-lts-zh-hans.gram` 复制到同一个 `data` 目录，在里面新建空的 `user` 子目录。使用副本，避免影响日常词库。输入文件是 UTF-8 TSV，带标题行，前三列依次为样例编号、分组和按键串。
+
+```powershell
+.\bench_mixed.exe data cases.tsv
+```
+
+结果包括前三候选、首选读音、输入切分和每一键同步返回的耗时（纳秒）。程序启用 Trigram、Unigram、万象 LTS、神经速度档和长词前缀补全，不等待神经模型后台重排，不上屏、不学习。默认关闭纠错。
+
 ## 同步官方正式版
 
 `origin` 指向个人 fork，`upstream` 指向官方仓库。首次从 fork 克隆后加一次上游地址。
