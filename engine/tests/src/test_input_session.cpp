@@ -4,6 +4,7 @@
 #include "../../user_dictionary/user_dictionary_journal.h"
 #include "test_directory_cleanup.h"
 #include "../../contracts/dictionary/format.h"
+#include "../../quanpin/char_fourgram.h"
 #include "../../quanpin/quanpin_query.h"
 #include "../../quanpin/quanpin_utils.h"
 #include "../../quanpin/quanpin_dictionary.h"
@@ -572,6 +573,74 @@ void run_jianpin_sentence_tests(const std::filesystem::path &data_directory)
         require(find_candidate_index(session, "应该也可以") == session.candidates().size(),
                 "A two-syllable expansion must honor both initials.");
     }
+}
+
+void run_mixed_split_tests(const std::filesystem::path &data_directory)
+{
+    const auto directory = data_directory / "mixed-split";
+    std::filesystem::create_directories(directory);
+    {
+        Database database(directory / "msime.db");
+        database.execute("CREATE TABLE tbl_2_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_n VALUES('ni''men','nm','你们',100);"
+                         "CREATE TABLE tbl_2_q(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_q VALUES('qu''na','qn','去哪',100);"
+                         "CREATE TABLE tbl_1_q(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_q VALUES('qun','q','群',100);"
+                         "CREATE TABLE tbl_1_l(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_l VALUES('li','l','里',100),('le','l','了',90);"
+                         "CREATE TABLE tbl_1_w(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_w VALUES('wo','w','我',100);"
+                         "CREATE TABLE tbl_1_s(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_s VALUES('shi','s','是',100);"
+                         "CREATE TABLE tbl_2_s(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_s VALUES('shuo''hua','sh','说话',100);"
+                         "CREATE TABLE tbl_2_w(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_2_w VALUES('wo''xiang','wx','我想',100);"
+                         "CREATE TABLE tbl_1_n(key TEXT,jp TEXT,value TEXT,weight INTEGER);"
+                         "INSERT INTO tbl_1_n VALUES('ni','n','你',100);");
+        std::ofstream arpa(directory / metasequoia::assets::language_model, std::ios::binary);
+        arpa << "\\data\\\nngram 1=13\nngram 2=1\n\n\\1-grams:\n"
+                "-1\t<unk>\t0\n-99\t<s>\t0\n-1\t</s>\t0\n-1\t你们\t0\n-1\t去哪\t0\n-7\t群\t0\n"
+                "-2\t里\t0\n-1\t了\t0\n-1\t我\t0\n-7\t是\t0\n-1\t说话\t0\n-1\t我想\t0\n-1\t你\t0\n"
+                "\n\\2-grams:\n-0.5\t你们 去哪\n\n\\end\\\n";
+    }
+    auto model = std::make_shared<quanpin::CharacterModel>();
+    model->states.resize(2);
+    model->edges.resize(65536, {0, -0.1f});
+    model->symbols.resize(65536);
+    const metasequoia::RuntimePaths paths{directory, directory, directory, directory};
+    metasequoia::InputSession session(SchemeType::Quanpin, 0, false, true, false, paths);
+    session.set_candidate_learning_enabled(false);
+    SentenceAssociationOptions options;
+    options.word_lattice = true;
+    options.character_model = model;
+    session.set_sentence_association(options);
+    type(session, "nimqunli");
+    require(candidate_index(session, "你们去哪里") == 0 &&
+                session.get_pinyin_segmentation_with_cases() == "ni'm'qu'n'li",
+            "The final n of qun may start the next syllable in mixed input.");
+    session.handle_command(metasequoia::Command::Backspace);
+    type(session, "i");
+    require(session.select_candidate(0).commit == "你们去哪里" && session.preedit().empty(),
+            "A cached alternate cut must consume the typed letters once.");
+    type(session, "wshl");
+    require(candidate_index(session, "我说话了") == 0 && session.get_pinyin_segmentation_with_cases() == "w's'h'l",
+            "Two initials must be allowed to compete with sh.");
+    session.reset_state();
+    type(session, "w'sh'l");
+    require(find_candidate_index(session, "我说话了") == session.candidates().size(),
+            "An explicit syllable separator must pin the original cut.");
+    session.reset_state();
+    type(session, "woxn");
+    require(candidate_index(session, "我想你") == 0, "A complete sentence can outrank a pending initial.");
+    require(session.select_candidate(candidate_index(session, "我想")).commit == "我想" && session.preedit() == "n",
+            "Choosing the prefix must preserve the remaining initial.");
+    options.character_model.reset();
+    session.reset_state();
+    session.set_sentence_association(options);
+    type(session, "nimqunli");
+    require(candidate_index(session, "你们群里") == 0, "Disabling the character model must restore the original cut.");
 }
 
 void run_autocorrect_mixed_jianpin_tests(const std::filesystem::path &data_directory)
@@ -3481,6 +3550,7 @@ int run_test()
     run_word_final_helpcode_lifecycle_tests(data_directory);
     run_caret_prefix_session_tests(data_directory);
     run_jianpin_sentence_tests(data_directory);
+    run_mixed_split_tests(data_directory);
     run_autocorrect_mixed_jianpin_tests(data_directory);
     run_literal_mixed_pinyin_tests(data_directory);
     run_single_letter_candidate_order_tests(data_directory);

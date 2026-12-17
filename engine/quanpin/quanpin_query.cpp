@@ -1400,12 +1400,15 @@ std::vector<LatticeLexeme> query_jianpin_span(const Segments &span, sqlite3 *db,
             pattern.push_back('*');
         }
     }
-    const std::string sql = "SELECT key,value,weight FROM \"" + table + "\" WHERE jp=?1";
+    std::string sql = "SELECT key,value,weight FROM \"" + table + "\" WHERE jp=?1";
     const auto jp = segments_to_jianpin_impl(span);
+    // s*'ni 的键前缀几乎覆盖整张 s 表。用一元 + 让 SQLite 走更窄的 jp 索引，再按 GLOB 筛读音。
+    // wo's* 的首音节完整，仍允许走 key 的前缀索引。
+    if (!initials_only)
+        sql += span.size() > 1 && !intact_pinyin_set().count(span.front()) ? " AND +key GLOB ?2" : " AND key GLOB ?2";
     auto rows = initials_only
                     ? run_keyed_query(db, statement_cache, sql + " ORDER BY weight DESC LIMIT ?2", jp, limit)
-                    : run_keyed_query(db, statement_cache, sql + " AND key GLOB ?2 ORDER BY weight DESC LIMIT ?3", jp,
-                                      pattern, limit);
+                    : run_keyed_query(db, statement_cache, sql + " ORDER BY weight DESC LIMIT ?3", jp, pattern, limit);
     std::vector<LatticeLexeme> result;
     result.reserve(rows.size());
     for (auto &row : rows)

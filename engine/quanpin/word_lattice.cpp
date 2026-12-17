@@ -259,6 +259,75 @@ std::string tail_codepoints(const std::string &text, size_t n)
     return text.substr(i);
 }
 
+// 只对入围整句作校准。词和字都带有各自的常见度，直接叠加会把高频同音字重复奖励。
+// 前缀列不存这些调整，简拼补成全拼后仍可复用。
+void rescore_character_paths(std::vector<LatticePath> &paths, const Segments &syllables,
+                             const WordLatticeOptions &options, const ngram::LanguageModel *model)
+{
+    const auto &character = *options.character_model;
+    const bool mixed = options.allow_jianpin_segments;
+    const bool pure = mixed && std::none_of(syllables.begin(), syllables.end(), [](const std::string &s) {
+                          return s.size() > 1 && intact_pinyin_set().count(s);
+                      });
+    const double char_weight = pure ? 3.5 : (mixed ? 1.5 : 1.4);
+    double first_word_score = 0, first_collocation = 0;
+    for (auto &path : paths)
+    {
+        double collocation = 0, word_prior = 0;
+        std::string tail;
+        for (size_t i = 0; i < path.words.size(); ++i)
+        {
+            const auto &word = path.words[i];
+            // 按词居中，避免扣除词频后偏向把一句话拆成许多单字。
+            if (model)
+                word_prior += model->single_word_score(model->null_state(), word) + 2.0;
+            if (options.collocation_scorer && options.collocation_weight > 0)
+            {
+                const bool rear = i + 1 == path.words.size();
+                collocation += options.collocation_weight * options.collocation_scorer(tail, word, rear);
+                if (!rear)
+                    tail = tail_codepoints(tail + word, kCollocationTailCodepoints);
+            }
+        }
+
+        uint32_t state = 1;
+        double contextual = 0, char_prior = 0;
+        for (auto c : utf8::utf8to16(path.sentence))
+        {
+            contextual += character.step(state, c);
+            char_prior += character.edges[c].score;
+        }
+        const double end = character.states[state].end;
+        if (!model)
+        {
+            // 缺词模型时仍按启发式词频、搭配和原纯简拼权重排序。
+            path.log_prob += collocation;
+            if (pure)
+                path.log_prob += (3.0 - options.character_weight) * (contextual + end);
+            continue;
+        }
+        // 全拼的搭配分已在解码时加入，混拼只在这里查一次搭配。
+        const double word_score =
+            path.log_prob - options.character_weight * (contextual + end) - (mixed ? 0.0 : collocation);
+        path.log_prob = word_score + char_weight * (contextual + end) + (mixed ? 1.0 : 0.8) * end +
+                        (mixed ? 1.0 : 0.5) * collocation - 0.5 * word_prior - 0.35 * char_prior;
+        if (!mixed)
+        {
+            // 全拼的原首选更可靠。两个来源都支持它，或新分数不足一档时，不对调首选。
+            if (&path == &paths.front())
+            {
+                first_word_score = word_score;
+                first_collocation = collocation;
+            }
+            else if ((word_score <= first_word_score && collocation <= first_collocation) ||
+                     path.log_prob - paths.front().log_prob < 1.0)
+                path.log_prob = (std::min)(path.log_prob, paths.front().log_prob);
+        }
+    }
+    std::stable_sort(paths.begin(), paths.end(),
+                     [](const LatticePath &a, const LatticePath &b) { return a.log_prob > b.log_prob; });
+}
+
 bool covers_all_syllables(const WordItem &item, size_t n_syllables)
 {
     if (n_syllables == 0)
@@ -334,7 +403,16 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
     const auto *character = options.character_model;
     const bool mixed = character && options.allow_jianpin_segments;
     const bool collocation = !mixed && options.collocation_scorer && options.collocation_weight > 0.0;
-    std::vector<std::pair<double, int>> finals;
+    // 句尾可能有数千条边。先引用本次解码的 graph，只为入围路径复制词和读音。
+    // 供下一键复用的列仍按不含句尾分的分数剪枝，不持有 graph 的指针。
+    struct FinalEdge
+    {
+        double score;
+        const LatticeEdge *edge;
+        int pos;
+        int idx;
+    };
+    std::vector<FinalEdge> finals;
     std::vector<double> floors(character ? n + 1 : 0, kNegInf);
     for (size_t pos = 0; pos < n; ++pos)
     {
@@ -375,17 +453,21 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
                     next.score += options.character_weight * bonus;
                     // 句尾分不写入缓存，延长输入时直接复用未加句尾分的路径。
                     if (edge.end == n)
-                        finals.emplace_back(next.score +
-                                                options.character_weight * character->states[next.character_state].end,
-                                            int(column.size()));
-                    else if (next.score <= floors[edge.end])
+                    {
+                        finals.push_back(
+                            {next.score + options.character_weight * character->states[next.character_state].end, &edge,
+                             next.prev_pos, hi});
+                        if (!cache || collocation)
+                            continue;
+                    }
+                    if (next.score <= floors[edge.end])
                         continue;
                 }
                 next.prev_idx = hi;
                 next.word = edge.word;
                 next.key = edge.key;
                 column.push_back(std::move(next));
-                if (character && edge.end != n && options.beam > 0 && column.size() >= size_t(options.beam) * 3)
+                if (character && options.beam > 0 && column.size() >= size_t(options.beam) * 3)
                 {
                     keep_beam(column, options.beam);
                     floors[edge.end] = column.back().score;
@@ -397,24 +479,38 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
     auto &final_col = columns[n];
     if (cache)
         cache->syllables.assign(syllables.begin(), syllables.end() - 1);
-    if (final_col.empty())
+    const int count = static_cast<int>(character ? finals.size() : final_col.size());
+    if (count == 0)
         return {};
+    const auto lower = [](const FinalEdge &a, const FinalEdge &b) { return a.score < b.score; };
     if (character)
-        std::sort(finals.begin(), finals.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        std::make_heap(finals.begin(), finals.end(), lower);
     else
         std::sort(final_col.begin(), final_col.end(), [](const Hyp &a, const Hyp &b) { return a.score > b.score; });
-    const int take = (std::min)(options.nbest, static_cast<int>(final_col.size()));
+    const int take = (std::min)(options.nbest, count);
 
     std::vector<LatticePath> paths;
     paths.reserve(static_cast<size_t>(take));
     std::unordered_set<std::string> seen;
-    for (int i = 0; i < static_cast<int>(final_col.size()) && static_cast<int>(paths.size()) < take; ++i)
+    for (int i = 0; i < count && static_cast<int>(paths.size()) < take; ++i)
     {
         LatticePath path;
-        path.log_prob = character ? finals[i].first : final_col[static_cast<size_t>(i)].score;
         int pos = static_cast<int>(n);
-        int idx = character ? finals[i].second : i;
+        int idx = i;
         std::vector<std::string> keys;
+        if (character)
+        {
+            const auto &last = finals.front();
+            path.log_prob = last.score;
+            path.words.push_back(last.edge->word);
+            keys.push_back(last.edge->key);
+            pos = last.pos;
+            idx = last.idx;
+            std::pop_heap(finals.begin(), finals.end(), lower);
+            finals.pop_back();
+        }
+        else
+            path.log_prob = final_col[static_cast<size_t>(i)].score;
         while (pos > 0 && idx >= 0)
         {
             const Hyp &h = columns[static_cast<size_t>(pos)][static_cast<size_t>(idx)];
@@ -437,39 +533,8 @@ std::vector<LatticePath> decode_word_lattice(const Segments &syllables, const Wo
             continue;
         paths.push_back(std::move(path));
     }
-    // 混拼逐边查万象代价高，只给入围整句打一次搭配分。纯简拼缺少完整读音，再提高字模型权重。
-    // 两种输入共用同一套前缀分数，后续补全音节时不必作废整个缓存。
-    if (mixed)
-    {
-        const bool pure = std::none_of(syllables.begin(), syllables.end(), [](const std::string &s) {
-            return s.size() > 1 && intact_pinyin_set().count(s);
-        });
-        for (auto &path : paths)
-        {
-            if (options.collocation_scorer && options.collocation_weight > 0)
-            {
-                std::string tail;
-                for (size_t i = 0; i < path.words.size(); ++i)
-                {
-                    const auto &word = path.words[i];
-                    const bool rear = i + 1 == path.words.size();
-                    path.log_prob += options.collocation_weight * options.collocation_scorer(tail, word, rear);
-                    if (!rear)
-                        tail = tail_codepoints(tail + word, kCollocationTailCodepoints);
-                }
-            }
-            if (pure)
-            {
-                uint32_t state = 1;
-                double score = 0;
-                for (auto c : utf8::utf8to16(path.sentence))
-                    score += character->step(state, c);
-                path.log_prob += (3.0 - options.character_weight) * (score + character->states[state].end);
-            }
-        }
-        std::stable_sort(paths.begin(), paths.end(),
-                         [](const LatticePath &a, const LatticePath &b) { return a.log_prob > b.log_prob; });
-    }
+    if (character && (model || mixed))
+        rescore_character_paths(paths, syllables, options, model);
     if (cache && character && !collocation)
     {
         keep_beam(final_col, options.beam);

@@ -3,6 +3,7 @@
 #include "../user_dictionary/user_dictionary_journal.h"
 
 #include "../common/helpcode_utils.h"
+#include "char_fourgram.h"
 #include "quanpin_query.h"
 #include "quanpin_utils.h"
 #include "../shuangpin/shuangpin_utils.h"
@@ -393,6 +394,67 @@ bool is_jianpin_sentence(const WordItem &item, const std::string &raw_input)
 bool reads_full_key(const WordItem &item, const std::string &key)
 {
     return item.canonical_pinyin == key || (item.sentence_association && item.pinyin == key);
+}
+
+// 只尝试一个可能被合并的声母，避免长串简拼在每一键枚举所有组合。
+// sh 既可以是一个声母，也可以是 s'h。句中的 qun 还可能是 qu'n。
+quanpin::Segments split_mixed_initial(const quanpin::Segments &segments, const quanpin::WordLatticeLookup &lookup,
+                                      quanpin::WordLatticeOptions &options, quanpin::LatticePrefixCache &cache)
+{
+    const auto &intact = quanpin::intact_pinyin_set();
+    for (size_t i = 0; i < segments.size(); ++i)
+    {
+        const auto &s = segments[i];
+        if (s.size() < 2)
+            continue;
+        const bool retroflex = s[1] == 'h' && (s[0] == 'c' || s[0] == 's' || s[0] == 'z');
+        const size_t at = retroflex ? 1 : s.size() - 1;
+        if (retroflex)
+        {
+            if (s.size() > 2 && !intact.count(s.substr(at)))
+                continue;
+        }
+        else if (i == 0 || (s.back() != 'n' && s.back() != 'g') || !intact.count(s.substr(0, at)))
+            continue;
+        auto cut = segments;
+        cut[i] = s.substr(0, at);
+        cut.insert(cut.begin() + static_cast<std::ptrdiff_t>(i + 1), s.substr(at));
+        auto alternative = options;
+        alternative.prefix_cache = &cache;
+        alternative.beam = 6;
+        alternative.span_limit = 32;
+        alternative.nbest = 4;
+        auto other = quanpin::decode_word_lattice(cut, lookup, alternative);
+        if (other.empty())
+            return {};
+        options.precomputed_paths = quanpin::decode_word_lattice(segments, lookup, options);
+        // 拆完整音节需要明显的得分优势。只拆双字母声母时，补偿多一个字的长度代价。
+        const double margin = retroflex && s.size() == 2 ? -1.5 : 1.0;
+        if (!options.precomputed_paths.empty() &&
+            other.front().log_prob <= options.precomputed_paths.front().log_prob + margin)
+            return {};
+        options.precomputed_paths = std::move(other);
+        return cut;
+    }
+    return {};
+}
+
+// 仅当末尾一个首字母能自然收句时，优先展示吃完整串的候选。原词仍可单选并保留尾音。
+bool completes_mixed_prefix(const WordItem &head, const WordItem &prefix, const quanpin::CharacterModel &model)
+{
+    if (head.pinyin.size() != prefix.pinyin.size() + 2 ||
+        head.pinyin.compare(0, prefix.pinyin.size(), prefix.pinyin) != 0 || head.pinyin[prefix.pinyin.size()] != '\'' ||
+        !utf8::is_valid(prefix.word) || !utf8::is_valid(head.word))
+        return false;
+    const auto suffix = utf8::utf8to16(std::string_view(head.word).substr(prefix.word.size()));
+    if (suffix.size() != 1)
+        return false;
+    uint32_t state = 1;
+    for (auto ch : utf8::utf8to16(prefix.word))
+        model.step(state, ch);
+    const double stop = model.states[state].end;
+    const double next = model.step(state, suffix.front());
+    return next + model.states[state].end >= stop - 2.0;
 }
 
 void keep_literal_mixed_words_first(std::vector<WordItem> &candidates, const std::string &raw_input)
@@ -815,9 +877,14 @@ std::vector<WordItem> QuanpinDictionary::query_exact(const std::string &raw_inpu
         for (const auto &item : result)
         {
             const auto match = literal_mixed_match(item, raw_input);
-            if (promotes_literal_whole_word && match &&
-                (match == 1 || !composed || result.front().word.compare(0, item.word.size(), item.word) == 0))
-                literal_mixed.push_back(item);
+            if (!promotes_literal_whole_word || !match)
+                continue;
+            if (match == 2 && composed &&
+                (result.front().word.compare(0, item.word.size(), item.word) != 0 ||
+                 (sentence_association_.character_model &&
+                  completes_mixed_prefix(result.front(), item, *sentence_association_.character_model))))
+                continue;
+            literal_mixed.push_back(item);
         }
         if (!alternative_segmentations.empty())
         {
@@ -1110,12 +1177,12 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         if (sentence_association_.character_model && !latin_segments && language_model_ && language_model_->valid())
         {
             lattice_options.character_model = sentence_association_.character_model.get();
+            lattice_options.nbest = (std::max)(lattice_options.nbest, 8);
             if (lattice_options.allow_jianpin_segments)
             {
-                lattice_options.span_limit = 64;
-                lattice_options.beam = 14;
-                lattice_options.character_weight = 0.85;
-                lattice_options.nbest = (std::max)(lattice_options.nbest, 8);
+                lattice_options.span_limit = 80;
+                lattice_options.beam = 18;
+                lattice_options.character_weight = 1.3;
             }
             else
             {
@@ -1125,13 +1192,22 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         }
         if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
         {
+            const auto lookup = lattice_lookup(lattice_options.span_limit, !lattice_options.allow_jianpin_segments,
+                                               lattice_options.allow_jianpin_segments);
             if (warm)
-                quanpin::decode_word_lattice(segments, lattice_lookup(lattice_options.span_limit, false, true),
-                                             lattice_options);
+                quanpin::decode_word_lattice(segments, lookup, lattice_options);
             else
-                quanpin::merge_lattice_candidates(
-                    result, segments, lattice_lookup(lattice_options.span_limit, !jianpin_segments, jianpin_segments),
-                    segmentation.empty() ? raw_input : segmentation, lattice_options, neural_rerankers);
+            {
+                quanpin::Segments split;
+                if (jianpin_segments && lattice_options.character_model &&
+                    segments.size() < quanpin::kMaxFaultSlotCount && raw_input.find('\'') == std::string::npos &&
+                    remove_delimiters(segmentation) == raw_input)
+                    split = split_mixed_initial(segments, lookup, lattice_options, split_prefix_);
+                const auto &typed = segmentation.empty() ? raw_input : segmentation;
+                quanpin::merge_lattice_candidates(result, split.empty() ? segments : split, lookup,
+                                                  split.empty() ? typed : quanpin::join_segments(split),
+                                                  lattice_options, neural_rerankers);
+            }
         }
     }
 
@@ -2535,6 +2611,7 @@ std::string QuanpinDictionary::search_sentence_from_ime_engine(const std::string
 void QuanpinDictionary::reset_state()
 {
     jianpin_prefix_ = {};
+    split_prefix_ = {};
     pinyin_sequence_.clear();
     pinyin_segmentation_.clear();
     fault_preedit_with_cases_.clear();
@@ -2551,6 +2628,7 @@ void QuanpinDictionary::reset_cache()
     lattice_best_path_cache_.clear();
     lattice_span_cache_.clear();
     jianpin_prefix_ = {};
+    split_prefix_ = {};
     prefix_completion_cache_.clear();
     latin_words_stale_ = true;
 }
@@ -3073,6 +3151,7 @@ std::shared_ptr<const quanpin::LatinWords> QuanpinDictionary::latin_words()
     if (latin_words_ && refreshed != latin_words_)
     {
         jianpin_prefix_ = {};
+        split_prefix_ = {};
         lattice_span_cache_.clear();
         lattice_best_path_cache_.clear();
     }
