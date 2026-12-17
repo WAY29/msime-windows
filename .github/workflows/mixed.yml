@@ -1,0 +1,63 @@
+name: Mixed pinyin
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify the upstream release
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --match 'v[0-9]*' --exclude '*-*' --abbrev=0 HEAD
+          if ($LASTEXITCODE -or $tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Missing stable upstream tag' }
+          "VERSION=$($Matches[1])-mixed.$($env:GITHUB_SHA.Substring(0, 8))" >> $env:GITHUB_ENV
+      - uses: ./.github/actions/vcpkg-cache
+        id: deps
+        with:
+          scope: server-x64-windows-and-static-md
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - name: Install Boost
+        shell: pwsh
+        run: ./scripts/ci/install-boost.ps1
+      - name: Configure
+        shell: pwsh
+        run: |
+          @'
+
+          add_executable(mixed-tests "${CMAKE_CURRENT_SOURCE_DIR}/../engine/tests/src/test_input_session.cpp")
+          target_compile_definitions(mixed-tests PRIVATE METASEQUOIA_SKIP_FREQUENCY_TESTS)
+          target_link_libraries(mixed-tests PRIVATE MetasequoiaIme::Engine)
+          '@ | Add-Content server/CMakeLists.txt
+          cmake -S server -B build -G 'Ninja Multi-Config' "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DBUILD_TESTING=OFF "-DMSIME_PRODUCT_VERSION_OVERRIDE=$env:VERSION"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.deps.outputs.matched-key != format('{0}-complete', steps.deps.outputs.key)
+        with:
+          path: ${{ steps.deps.outputs.path }}
+          key: ${{ steps.deps.outputs.key }}-complete
+      - name: Test input session and build Server
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target mixed-tests --parallel
+          if ($LASTEXITCODE) { throw 'Test build failed' }
+          & ./build/bin/Release/mixed-tests.exe
+          if ($LASTEXITCODE) { throw 'Input session tests failed' }
+          cmake --build build --config Release --target MetasequoiaImeServer --parallel
+      - name: Package regular user Server
+        shell: pwsh
+        run: |
+          $exe = 'build/bin/Release/MetasequoiaImeServer.exe'
+          mt.exe "-inputresource:$exe;1" -out:server.xml
+          if ($LASTEXITCODE -or (Get-Content server.xml -Raw) -notmatch 'uiAccess\s*=\s*["'']false["'']') { throw 'Unexpected UI access manifest' }
+          ./scripts/mixed/package.ps1 -Server $exe -OutputDir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: msime-${{ env.VERSION }}-x64
+          if-no-files-found: error
+          path: dist/

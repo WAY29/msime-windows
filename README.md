@@ -1,5 +1,9 @@
 # 水杉输入法
 
+> **此仓库是 [水杉输入法 Windows 版](https://github.com/metasequoiaime/msime-windows) 的非官方混拼增强分支。**
+> `mixed` 支持在全拼句子中夹用声母，保留简拼整词，逐段核对音节。启用 Trigram 或万象整句后可试 `ewenfanyiczwen` → 俄文翻译成中文、`ymykn` → 有没有可能。
+> [增强版构建、重装与同步说明](docs/mixed.md) · [手动构建](https://github.com/WAY29/msime-windows/actions/workflows/mixed.yml)。下方官网、签名和正式安装包信息均属于上游。
+
 [官网](https://msime.app) · [用户文档](https://msime.app/docs/) · [隐私说明](PRIVACY.md) · [代码签名策略 / Code signing policy](docs/code-signing-policy.md) · [English README](README.en.md)
 
 <!-- badges:start -->

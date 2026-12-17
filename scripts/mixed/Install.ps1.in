@@ -1,0 +1,95 @@
+param([switch]$Check, [switch]$Apply)
+$ErrorActionPreference = 'Stop'
+$expected = '__SERVER_SHA256__'
+$name = 'MetasequoiaImeServer.exe'
+$source = Join-Path $PSScriptRoot $name
+$folder = Join-Path $env:ProgramFiles 'metasequoiaime\server'
+$target = Join-Path $folder $name
+$taskName = 'Metasequoia IME Watchdog'
+
+function Assert-ServerHash([string]$Path, [string]$Hash) {
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Hash) {
+        throw "Unexpected SHA256 for $Path"
+    }
+}
+
+function Stop-InputService {
+    $running = @(Get-Process -Name MetasequoiaImeServer,MetasequoiaImeWatchdog -ErrorAction SilentlyContinue)
+    if (!$running.Count) { return }
+    $session = (Get-Process -Id $PID).SessionId
+    if (@($running | Where-Object SessionId -ne $session).Count) { throw 'Another session uses the input method.' }
+    # Request the same orderly stop used by Settings before a backup.
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', 'FanyImeAuxNamedPipe', [IO.Pipes.PipeDirection]::Out)
+    try {
+        $pipe.Connect(3000)
+        $message = [Text.Encoding]::Unicode.GetBytes('StopServerForBackup')
+        $pipe.Write($message, 0, $message.Length)
+        $pipe.Flush()
+    } finally { $pipe.Dispose() }
+    foreach ($proc in $running) {
+        if (!$proc.WaitForExit(10000)) { throw "Could not stop $($proc.ProcessName)" }
+    }
+}
+
+function Start-InputService {
+    Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+    for ($i = 0; $i -lt 60; ++$i) {
+        Start-Sleep -Milliseconds 500
+        $server = Get-Process -Name MetasequoiaImeServer -ErrorAction SilentlyContinue
+        if ($server -and $server.Path -eq $target -and [IO.File]::Exists('\\.\pipe\FanyImeNamedPipe')) {
+            Start-Sleep -Seconds 3
+            if (Get-Process -Id $server.Id -ErrorAction SilentlyContinue) { return }
+        }
+    }
+    throw 'The Server failed to start.'
+}
+
+Assert-ServerHash $source $expected
+$version = (Get-Item -LiteralPath $source).VersionInfo.ProductVersion
+if ($version -notmatch '^(\d+\.\d+\.\d+)-mixed\.[0-9a-f]+$') { throw 'Invalid mixed Server version.' }
+$base = $Matches[1]
+if (![Environment]::Is64BitProcess -or (Get-ItemProperty 'HKLM:\Software\Metasequoia\MetasequoiaIME').ServerPath -ne $target) {
+    throw "Install official MSIME x64 $base first."
+}
+$installed = (Get-Item -LiteralPath $target).VersionInfo.ProductVersion
+if (($installed -split '-mixed\.')[0] -ne $base) { throw "Installed $installed. This package needs MSIME $base." }
+$task = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+if ($task.Principal.RunLevel -ne 'Limited' -or $task.Actions.Count -ne 1 -or
+    $task.Actions[0].Execute.Trim('"') -ne (Join-Path $folder 'MetasequoiaImeWatchdog.exe')) {
+    throw 'Expected the standard MSIME watchdog task.'
+}
+$current = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+Write-Output "Installed $installed. Package $version."
+if ($Check -or $current -eq $expected) { return }
+if (!$Apply) {
+    $arguments = '-NoProfile -NonInteractive -File "' + $PSCommandPath + '" -Apply'
+    $p = Start-Process -FilePath "$PSHOME\powershell.exe" -ArgumentList $arguments -Verb RunAs -PassThru -Wait
+    if ($p.ExitCode) { throw 'Install failed. Check the installed version and the watchdog task.' }
+    Assert-ServerHash $target $expected
+    Write-Output "Installed $version"
+    return
+}
+$stage = Join-Path $folder ([Guid]::NewGuid().ToString() + '.tmp')
+$previous = "$stage.previous"
+try {
+    [IO.File]::Copy($source, $stage, $false)
+    Assert-ServerHash $stage $expected
+    Stop-InputService
+    try {
+        Assert-ServerHash $target $current
+        [IO.File]::Replace($stage, $target, $previous)
+        Assert-ServerHash $target $expected
+        Start-InputService
+    } catch {
+        if (Test-Path -LiteralPath $previous) {
+            Stop-InputService
+            Assert-ServerHash $previous $current
+            [IO.File]::Replace($previous, $target, $stage)
+        }
+        Start-InputService
+        throw
+    }
+    Remove-Item -LiteralPath $previous
+} finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
+}

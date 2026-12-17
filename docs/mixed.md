@@ -1,0 +1,39 @@
+# 全拼混输增强版
+
+这是水杉输入法 Windows 版的个人维护分支。修改位于 `engine/quanpin`，对应 [上游需求 #1755](https://github.com/metasequoiaime/msime-windows/issues/1755)。全拼模式下，在句中将部分音节简写成首字母或 `zh`、`ch`、`sh`，已有整词先匹配，再由整句模型组合不同词段。短词、同音词和长串首字母仍会有歧义。
+
+## 安装和重装
+
+1. 先安装与增强包基础版本一致的 [官方 Windows x64 正式版](https://github.com/metasequoiaime/msime-windows/releases)。例如 `0.15.0-mixed.2` 搭配官方 `v0.15.0`。已有对应版本可直接继续。升级前请用水杉的备份功能导出重要个人数据。
+2. 解压整个增强包。在普通用户桌面运行 `Install.cmd`，检查显示的版本后确认 Windows 管理员提示。安装器仅更换 `Program Files` 下的 `MetasequoiaImeServer.exe`。原有输入方案、词库、设置和 TSF 组件继续使用。仅检查兼容性可在解压目录运行 `powershell.exe -NoProfile -File .\Install.ps1 -Check`。
+3. 在水杉设置里选全拼，开启 Trigram 或已下载的万象整句。可用 `ymykn` 测试「有没有可能」，用 `ewenfanyiczwen` 测试「俄文翻译成中文」。
+
+此构建未签名，使用普通用户权限，管理员窗口可能看不到候选。请核实下载来源和哈希。脚本使用官方安装器创建的普通权限看护任务重启服务。成功后删除临时回滚文件。要恢复官方版，使用相同版本的官方安装器覆盖安装。官方更新会替换增强版，需要再用匹配新版本的增强包。设置程序可能仍显示官方版本。可用以下命令查看运行中的 Server 版本。
+
+```powershell
+(Get-Process MetasequoiaImeServer).MainModule.FileVersionInfo.ProductVersion
+```
+
+## 手动构建
+
+在 fork 的 **Actions → Mixed pinyin → Run workflow** 选择 `mixed`。Windows 任务检出当前源码和子模块，读取本分支历史中最近的正式版标签，运行输入会话测试、构建 Server 并生成 `msime-…-x64` 安装包。产物在该次运行的 Artifacts 下载。手动构建不会发布 Release 或修改上游。若 Actions 已过期，重新运行即可。
+
+## 同步官方正式版
+
+`origin` 指向个人 fork，`upstream` 指向官方仓库。首次从 fork 克隆后加一次上游地址。
+
+```bash
+git remote add upstream https://github.com/metasequoiaime/msime-windows.git
+```
+
+以下命令用 `v0.15.0` 演示，更新时替换成实际目标正式版标签。合并时处理冲突，核对官方目录、依赖和看护任务是否变化，并在推送后重新构建和验证。
+
+```bash
+git switch mixed
+git fetch upstream --tags
+git merge v0.15.0
+git submodule update --init --recursive
+git push origin mixed v0.15.0
+```
+
+上游的 `develop` 可用于跟踪未发布改动。只同步 `develop` 不会更新独立的 `mixed` 分支。增强版沿用上游 GPL-3.0 许可，详见 `LICENSE` 和 `THIRD_PARTY_NOTICES.txt`。
