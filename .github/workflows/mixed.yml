@@ -3,6 +3,44 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
+  tip:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            triplet: x64-windows-static
+          - arch: Win32
+            triplet: x86-windows-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stamp the TSF version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --match 'v[0-9]*' --exclude '*-*' --abbrev=0 HEAD
+          if ($LASTEXITCODE -or $tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw 'Missing stable upstream tag' }
+          python scripts/apply_version.py --version "$($Matches[1]).$env:GITHUB_RUN_NUMBER"
+      - name: Configure TSF
+        run: >
+          cmake -S windows -B windows/build -A ${{ matrix.arch }}
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+      - name: Build TSF
+        run: cmake --build windows/build --config Release --parallel
+      - name: Test TSF and the wire contract
+        run: ctest --no-tests=error --test-dir windows/build -C Release --output-on-failure
+      - name: Check the Release binary and symbols
+        run: ./scripts/ci/check-tsf-dll.ps1 -BuildDir windows/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mixed-tsf-${{ matrix.arch }}
+          if-no-files-found: error
+          path: windows/build/Release/MetasequoiaImeTsf.dll
+
   server:
     runs-on: windows-2025
     timeout-minutes: 60
