@@ -1484,16 +1484,15 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
         if (!matches)
             return S_FALSE;
 
-        // SetText outside a composition creates a temporary IME result too. SDL takes
-        // WM_CHAR directly. Dispatch on the owning thread only, without a queued retry.
+        // TranslateMessage queues WM_CHAR. A direct call to SDL's window procedure
+        // bypasses overlays that consume characters in the host's message pump.
         const std::wstring_view text(pstrAddString->Get(), pstrAddString->GetLength());
         if (std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == 0x7f; }))
             return S_FALSE;
         for (wchar_t unit : text)
         {
-            if (!current())
+            if (!current() || !::PostMessageW(window, WM_CHAR, unit, 1))
                 return S_FALSE;
-            ::SendMessageW(window, WM_CHAR, unit, 1);
         }
         MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), text.size()));
         return current() ? S_OK : S_FALSE;

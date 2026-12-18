@@ -116,6 +116,8 @@ HWND GetTestFocus()
     return testFocus;
 }
 static std::wstring gameCharacters;
+static std::wstring queuedCharacters;
+static int rejectAt = -1;
 static std::function<void()> afterCharacter;
 static bool gameForeground = true;
 namespace CandidateUiLessPolicy
@@ -126,13 +128,21 @@ bool IsGameTextWindow(HWND window)
 }
 } // namespace CandidateUiLessPolicy
 #define SendMessageW SendTestCharacter
-void SendTestCharacter(HWND, UINT message, uintptr_t unit, intptr_t repeat)
+void SendTestCharacter(HWND, UINT, uintptr_t unit, intptr_t)
 {
-    if (message != WM_CHAR || repeat != 1)
-        std::abort();
     gameCharacters.push_back(static_cast<wchar_t>(unit));
+}
+#define PostMessageW PostTestCharacter
+BOOL PostTestCharacter(HWND window, UINT message, uintptr_t unit, intptr_t repeat)
+{
+    if (window != testFocus || message != WM_CHAR || repeat != 1)
+        std::abort();
+    if (static_cast<int>(queuedCharacters.size()) == rejectAt)
+        return FALSE;
+    queuedCharacters.push_back(static_cast<wchar_t>(unit));
     if (afterCharacter)
         afterCharacter();
+    return TRUE;
 }
 namespace MsimeStats
 {
@@ -360,14 +370,16 @@ int main()
               "failed clear/end abort, host termination is respected, and an ambiguous insert never retries");
     }
     Global::GameCandidateAnchor.reset();
-    // The Windows text-store bridge can turn even a direct range insertion into
-    // another IME result. Count actual character delivery separately from TSF writes.
-    for (int scenario = 0; scenario < 9; ++scenario)
+    // A foreground overlay can consume queued characters before SDL dispatch. A direct
+    // call to the game's window procedure would leak the whole message to the game.
+    for (int scenario = 0; scenario < 12; ++scenario)
     {
         CMetasequoiaIME ime;
         TestContext target, other;
         ime._gameInputRange = &target.range;
         gameCharacters.clear();
+        queuedCharacters.clear();
+        rejectAt = scenario == 9 ? 0 : scenario == 10 ? 1 : -1;
         gameForeground = scenario != 1;
         if (scenario == 2)
             target.otherSelection = &other.range;
@@ -385,11 +397,15 @@ int main()
         bool completed = false;
         ime._CommitCandidateText(0, &target, text, &completed, 101);
         ime._CommitCandidateText(0, &target, text, nullptr, 101);
-        const bool delivered = scenario == 0 || scenario == 5 || scenario == 7;
-        const std::wstring expected = delivered ? text : scenario == 3 || scenario == 4 ? L"你" : L"";
-        check(gameCharacters == expected && completed == delivered && !target.range.writes && !other.range.writes &&
-                  target.selections == 0 && (!delivered || !ime._IsComposing()),
-              "SDL receives only the original selection's characters, never a parallel TSF result");
+        const bool delivered = scenario == 0 || scenario == 5 || scenario == 7 || scenario == 11;
+        const std::wstring expected = delivered ? text : scenario == 3 || scenario == 4 || scenario == 10 ? L"你" : L"";
+        const bool overlay = scenario != 11;
+        std::wstring overlayCharacters;
+        (overlay ? overlayCharacters : gameCharacters) += queuedCharacters;
+        check(gameCharacters == (overlay ? L"" : expected) && overlayCharacters == (overlay ? expected : L"") &&
+                  completed == delivered && !target.range.writes && !other.range.writes && target.selections == 0 &&
+                  (!delivered || !ime._IsComposing()),
+              "only the queue consumer receives the text, even on partial delivery or re-entry");
         testFocus = reinterpret_cast<HWND>(1);
         gameForeground = true;
         afterCharacter = {};
