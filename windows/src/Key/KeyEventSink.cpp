@@ -370,15 +370,9 @@ bool IsShiftVk(UINT code)
 
 bool CMetasequoiaIME::_IsCompositionActiveForKeyGuard()
 {
-    if (_IsComposing() != FALSE)
-    {
-        return true;
-    }
-    if (_pCompositionProcessorEngine != nullptr && _pCompositionProcessorEngine->GetVirtualKeyLength() > 0)
-    {
-        return true;
-    }
-    return !GlobalIme::word_for_creating_word.empty();
+    return HasEditableComposition(_pCompositionProcessorEngine && _pCompositionProcessorEngine->GetVirtualKeyLength(),
+                                  !GlobalIme::word_for_creating_word.empty(), _candidateMode == CANDIDATE_ORIGINAL,
+                                  _voiceCompositionActive);
 }
 
 //+---------------------------------------------------------------------------
@@ -523,6 +517,11 @@ BOOL CMetasequoiaIME::_IsKeyEaten(         //
 
     if (isOpen) // Chinese mode
     {
+        // The hold guard has already claimed repeats. A fresh Backspace must reach the host when
+        // the composition object outlives its input, otherwise the edit handler consumes it as a no-op.
+        if (*pCodeOut == VK_BACK && !_IsCompositionActiveForKeyGuard())
+            return FALSE;
+
         const UINT shortcutModifiers = CaptureIpcModifiers();
         if (!_serverUnavailableFallbackActive && IsCharacterSetInputModeToggle(*pCodeOut, shortcutModifiers))
         {

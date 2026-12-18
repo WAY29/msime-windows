@@ -78,5 +78,14 @@ int main()
     if (ShouldSuppressBackspaceRepeat(true, true, true))
         return 33;
 
+    // After the last spelling was committed an empty TSF object must neither arm a fresh hold
+    // nor let the tail of an existing hold start deleting document text.
+    const bool empty = HasEditableComposition(false, false, false, false);
+    if (empty || !ShouldSuppressBackspaceRepeat(true, empty, true) || ShouldSuppressBackspaceRepeat(true, empty, false))
+        return 34;
+    if (!HasEditableComposition(true, false, false, false) || !HasEditableComposition(false, true, false, false) ||
+        !HasEditableComposition(false, false, true, false) || !HasEditableComposition(false, false, false, true))
+        return 35;
+
     return 0;
 }

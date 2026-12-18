@@ -39,6 +39,13 @@ inline bool ResultingCapsLockState(bool actualKeyDown, bool observedCapsLockStat
     return actualKeyDown ? observedCapsLockState : !observedCapsLockState;
 }
 
+// A host may keep the TSF composition alive after its spelling was committed. An empty
+// incremental list has nothing to edit, whereas a selection or voice preview still does.
+inline bool HasEditableComposition(bool hasSpelling, bool hasSelectedWord, bool explicitList, bool voicePreview)
+{
+    return hasSpelling || hasSelectedWord || explicitList || voicePreview;
+}
+
 inline bool ShouldSuppressBackspaceRepeat(bool armed, bool compositionActive, bool repeat)
 {
     return armed && repeat && !compositionActive;
