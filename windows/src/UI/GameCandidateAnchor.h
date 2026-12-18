@@ -8,6 +8,15 @@
 
 namespace CandidateUiLessPolicy
 {
+inline bool IsGameTextWindow(HWND window)
+{
+    if (!window || window != GetFocus() || window != GetForegroundWindow() ||
+        GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() || !IsWindowUnicode(window))
+        return false;
+    wchar_t name[32]{};
+    return GetClassNameW(window, name, ARRAYSIZE(name)) && wcscmp(name, L"SDL_app") == 0;
+}
+
 // A game overlay can share its host's TSF text store. GetTextExt then describes the field behind the overlay.
 inline std::optional<GamePlacement> ResolveGameAnchor()
 {

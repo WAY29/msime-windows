@@ -154,6 +154,17 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalizeForVKReturn(TfEditCookie ec, _I
 
     if (candidateLen)
     {
+        if (_gameInputRange)
+        {
+            bool completed = false;
+            const HRESULT result = _CommitCandidateText(ec, pContext, commitText, &completed);
+            if (completed)
+            {
+                _smartPunctuationShadowChar = commitText.back();
+                _smartPunctuationShadowValid = true;
+            }
+            return result;
+        }
         hr = _AddComposingAndChar(ec, pContext, &candidateString);
 
         if (FAILED(hr))

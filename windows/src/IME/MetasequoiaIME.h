@@ -274,7 +274,9 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     bool _IsServerUnavailableFallbackActive() const;
 
     // functions for the composition object.
-    void _SetComposition(_In_ ITfComposition *pComposition);
+    void _SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange = nullptr);
+    HRESULT _GetCompositionRange(_Out_ ITfRange **range);
+    void _ReleaseGameInput();
     // A result output requests strict cycle handling: retain a refused composition
     // for the existing failure reset instead of relinquishing its ownership.
     void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate = FALSE,
@@ -842,6 +844,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
 
     // the current composition object.
     ITfComposition *_pComposition;
+    // With a separate candidate window, an SDL input only needs a selection bookmark.
+    ITfRange *_gameInputRange = nullptr;
     HWND _compositionFocusWindow = nullptr;
 
     // guidatom for the display attibute.

@@ -3,10 +3,12 @@
 #include <msctf.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 
 struct TestRange
 {
@@ -14,6 +16,9 @@ struct TestRange
     std::function<void()> duringWrite;
     int writes = 0;
     HRESULT writeResult = S_OK;
+    void AddRef()
+    {
+    }
     HRESULT IsEmpty(TfEditCookie, BOOL *empty)
     {
         *empty = text.empty();
@@ -110,6 +115,25 @@ HWND GetTestFocus()
 {
     return testFocus;
 }
+static std::wstring gameCharacters;
+static std::function<void()> afterCharacter;
+static bool gameForeground = true;
+namespace CandidateUiLessPolicy
+{
+bool IsGameTextWindow(HWND window)
+{
+    return window && gameForeground && window == testFocus;
+}
+} // namespace CandidateUiLessPolicy
+#define SendMessageW SendTestCharacter
+void SendTestCharacter(HWND, UINT message, uintptr_t unit, intptr_t repeat)
+{
+    if (message != WM_CHAR || repeat != 1)
+        std::abort();
+    gameCharacters.push_back(static_cast<wchar_t>(unit));
+    if (afterCharacter)
+        afterCharacter();
+}
 namespace MsimeStats
 {
 int ClassifyText(const wchar_t *, size_t)
@@ -151,6 +175,11 @@ class CMetasequoiaIME
     TestEngine *_pCompositionProcessorEngine = &engine;
     TestComposition composition{nullptr};
     TestComposition *_pComposition = nullptr;
+    TestRange *_gameInputRange = nullptr;
+    BOOL _IsComposing() const
+    {
+        return _pComposition || _gameInputRange;
+    }
     bool _voiceCompositionActive = false;
     int _gaDisplayAttributeInput = 0;
     int cancels = 0;
@@ -230,6 +259,7 @@ class CMetasequoiaIME
             return endResult;
         ++commits;
         _pComposition = nullptr;
+        _gameInputRange = nullptr;
         ++epoch;
         if (onEnd)
             onEnd();
@@ -330,6 +360,40 @@ int main()
               "failed clear/end abort, host termination is respected, and an ambiguous insert never retries");
     }
     Global::GameCandidateAnchor.reset();
+    // The Windows text-store bridge can turn even a direct range insertion into
+    // another IME result. Count actual character delivery separately from TSF writes.
+    for (int scenario = 0; scenario < 9; ++scenario)
+    {
+        CMetasequoiaIME ime;
+        TestContext target, other;
+        ime._gameInputRange = &target.range;
+        gameCharacters.clear();
+        gameForeground = scenario != 1;
+        if (scenario == 2)
+            target.otherSelection = &other.range;
+        if (scenario == 8)
+            target.range.text = L"changed";
+        afterCharacter = [&] {
+            if (scenario == 3)
+                testFocus = reinterpret_cast<HWND>(2);
+            if (scenario == 4)
+                ++ime.focusToken;
+            if (scenario == 5)
+                ime._CommitCandidateText(0, &target, L"你好", nullptr, 101);
+        };
+        const std::wstring text = scenario == 6 ? L"问\r题" : scenario == 7 ? L"😀你好" : L"你好";
+        bool completed = false;
+        ime._CommitCandidateText(0, &target, text, &completed, 101);
+        ime._CommitCandidateText(0, &target, text, nullptr, 101);
+        const bool delivered = scenario == 0 || scenario == 5 || scenario == 7;
+        const std::wstring expected = delivered ? text : scenario == 3 || scenario == 4 ? L"你" : L"";
+        check(gameCharacters == expected && completed == delivered && !target.range.writes && !other.range.writes &&
+                  target.selections == 0 && (!delivered || !ime._IsComposing()),
+              "SDL receives only the original selection's characters, never a parallel TSF result");
+        testFocus = reinterpret_cast<HWND>(1);
+        gameForeground = true;
+        afterCharacter = {};
+    }
     for (const HRESULT result : {S_OK, E_FAIL})
     {
         for (const bool restart : {false, true})

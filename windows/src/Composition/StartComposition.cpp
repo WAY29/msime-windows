@@ -2,6 +2,8 @@
 #include "Globals.h"
 #include "EditSession.h"
 #include "MetasequoiaIME.h"
+#include "Ipc.h"
+#include "GameCandidateAnchor.h"
 
 //+---------------------------------------------------------------------------
 //
@@ -42,6 +44,20 @@ STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec)
     if (FAILED(pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0, &pRangeInsert)))
     {
         goto Exit;
+    }
+
+    // An active Windows composition opens the system preedit window over SDL. Keep only
+    // its insertion point while the Server displays the reading and candidates.
+    if (Global::GameCandidateAnchor && pRangeInsert && !_pTextService->_IsServerUnavailableFallbackActive())
+    {
+        BOOL empty = FALSE;
+        if (pRangeInsert->IsEmpty(ec, &empty) == S_OK && empty && CandidateUiLessPolicy::IsGameTextWindow(GetFocus()))
+        {
+            _pTextService->_SetComposition(nullptr, pRangeInsert);
+            pRangeInsert = nullptr; // ownership transferred
+            _pTextService->_SaveCompositionContext(_pContext);
+            goto Exit;
+        }
     }
 
     if (FAILED(_pContext->QueryInterface(IID_ITfContextComposition, (void **)&pContextComposition)))

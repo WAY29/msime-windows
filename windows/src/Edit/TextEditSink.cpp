@@ -122,7 +122,8 @@ STDAPI CMetasequoiaIME::OnEndEdit(__RPC__in_opt ITfContext *pContext, TfEditCook
         HRESULT compositionStateHr = S_OK;
         const bool ownerMatches = pContext && _pContext && _IsSameComObject(pContext, _pContext);
         const bool propertyActive =
-            ownerMatches && HasActiveComposingProperty(pContext, ecReadOnly, _pComposition, &compositionStateHr);
+            ownerMatches &&
+            (_gameInputRange || HasActiveComposingProperty(pContext, ecReadOnly, _pComposition, &compositionStateHr));
         if (!ownerMatches || !propertyActive)
         {
             _DebugCompositionRecovery(ownerMatches ? L"composing-property-missing" : L"edit-context-mismatch",
@@ -153,10 +154,17 @@ STDAPI CMetasequoiaIME::OnEndEdit(__RPC__in_opt ITfContext *pContext, TfEditCook
             }
 
             ITfRange *pRangeComposition = nullptr;
-            if (SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
+            if (SUCCEEDED(_GetCompositionRange(&pRangeComposition)))
             {
                 if (!_IsRangeCovered(ecReadOnly, tfSelection.range, pRangeComposition))
                 {
+                    if (_gameInputRange)
+                    {
+                        pRangeComposition->Release();
+                        tfSelection.range->Release();
+                        _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
+                        return S_OK;
+                    }
                     const HRESULT endHr = _EndComposition(pContext);
                     DebugTsfIssue47(
                         L"selection-moved-outside-composition", FANY_IME_NO_REQUEST_ID, 0, L'\0', 0, 0, -1, TRUE,

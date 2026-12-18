@@ -387,7 +387,7 @@ HRESULT CMetasequoiaIME::_HandleCommitCandidateAndContinue(TfEditCookie ec, _In_
     // finalize, so the delivery degrades to the direct no-composition write that _AddCharAndFinalize
     // already owns (which also counts the text in the statistics). An existing composition with an
     // empty buffer still goes through the commit path below (consume clamps to 0).
-    if (_pComposition == nullptr)
+    if (!_IsComposing())
     {
         if (commitText.empty())
         {
@@ -403,6 +403,7 @@ HRESULT CMetasequoiaIME::_HandleCommitCandidateAndContinue(TfEditCookie ec, _In_
     // keep that fifth letter rather than applying a remainder the Server computed from a stale view.
     const std::size_t consume = (std::min)(consumed, buffer.size());
     const std::wstring remainder = buffer.substr(consume);
+    const auto gameAnchor = Global::GameCandidateAnchor;
 
     if (!commitText.empty())
     {
@@ -425,9 +426,13 @@ HRESULT CMetasequoiaIME::_HandleCommitCandidateAndContinue(TfEditCookie ec, _In_
     // already holds this same composition, so the replay must not send another request
     // (FANY_IME_NO_REQUEST_ID): it only re-renders the local preedit and candidate list. Purge the
     // engine's buffer first so the committed code does not survive into the new preedit.
+    Global::GameCandidateAnchor = gameAnchor;
     _StartComposition(pContext);
-    if (_pComposition == nullptr)
+    if (!_IsComposing())
     {
+        Global::GameCandidateAnchor.reset();
+        if (gameAnchor)
+            return S_FALSE;
         // The host refused the nested composition start: keep the letters as direct text rather
         // than dropping input the user typed.
         CStringRange remainderRange;
@@ -445,7 +450,7 @@ HRESULT CMetasequoiaIME::_HandleCommitCandidateAndContinue(TfEditCookie ec, _In_
 HRESULT CMetasequoiaIME::_HandleUpdateVoiceComposition(TfEditCookie ec, _In_ ITfContext *pContext,
                                                        const std::wstring &text)
 {
-    if (_pComposition != nullptr && !_voiceCompositionActive)
+    if (_IsComposing() && !_voiceCompositionActive)
     {
         return S_OK; // Keyboard input owns this composition now.
     }
@@ -479,7 +484,7 @@ HRESULT CMetasequoiaIME::_HandleUpdateVoiceComposition(TfEditCookie ec, _In_ ITf
 HRESULT CMetasequoiaIME::_HandleCommitVoiceComposition(TfEditCookie ec, _In_ ITfContext *pContext,
                                                        const std::wstring &text)
 {
-    if (_pComposition != nullptr && !_voiceCompositionActive)
+    if (_IsComposing() && !_voiceCompositionActive)
     {
         return S_OK; // A late final result must not replace keyboard preedit.
     }
@@ -572,7 +577,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionInput(TfEditCookie ec, _In_ ITfContex
     }
 
     // is the insertion point covered by a composition?
-    if (SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
+    if (SUCCEEDED(_GetCompositionRange(&pRangeComposition)))
     {
         isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
 
@@ -725,6 +730,12 @@ HRESULT CMetasequoiaIME::_HandleCompositionInputWorker(_In_ CCompositionProcesso
             curReadingStr.Set(readingStr.c_str(), readingStr.length());
         }
 
+        // Consume the normal pinyin reply above even when only the candidate window displays it.
+        if (_gameInputRange)
+        {
+            pCompositionProcessorEngine->SetRenderedPreedit(std::wstring{}, 0);
+            continue;
+        }
         const size_t preeditPrefixLength =
             preeditStyle == GlobalSettings::TsfPreeditStyle::Empty ? 0 : GlobalIme::word_for_creating_word.size();
         pCompositionProcessorEngine->SetRenderedPreedit(curReadingStr.ToWString(), preeditPrefixLength,
@@ -848,7 +859,7 @@ HRESULT CMetasequoiaIME::_CreateAndStartCandidate(_In_ CCompositionProcessorEngi
         {
             // get the composition range.
             ITfRange *pRange = nullptr;
-            if (SUCCEEDED(_pComposition->GetRange(&pRange)))
+            if (SUCCEEDED(_GetCompositionRange(&pRange)))
             {
                 hr = _pCandidateListUIPresenter->_StartCandidateList(
                     _tfClientId, pDocumentMgr, pContext, ec, pRange,
@@ -959,7 +970,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionConvert(TfEditCookie ec, _In_ ITfCont
         {
             // get the composition range.
             ITfRange *pRange = nullptr;
-            if (SUCCEEDED(_pComposition->GetRange(&pRange)))
+            if (SUCCEEDED(_GetCompositionRange(&pRange)))
             {
                 hr = _pCandidateListUIPresenter->_StartCandidateList(
                     _tfClientId, pDocumentMgr, pContext, ec, pRange,
@@ -1040,7 +1051,7 @@ HRESULT CMetasequoiaIME::_ApplyCreatingWordPayload(TfEditCookie ec, _In_ ITfCont
         {
             _pCandidateListUIPresenter->_ClearList();
         }
-        if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Empty)
+        if (_gameInputRange || GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Empty)
         {
             // This style renders no inline preedit, so the word stays hidden
             // exactly as it does while raw spelling remains.
@@ -1107,7 +1118,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionBackspace(TfEditCookie ec, _In_ ITfCo
     }
 
     // is the insertion point covered by a composition?
-    if (SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
+    if (SUCCEEDED(_GetCompositionRange(&pRangeComposition)))
     {
         isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
 
@@ -1282,7 +1293,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionDelete(TfEditCookie ec, _In_ ITfConte
     }
 
     BOOL isCovered = TRUE;
-    if (SUCCEEDED(_pComposition->GetRange(&pRangeComposition)))
+    if (SUCCEEDED(_GetCompositionRange(&pRangeComposition)))
     {
         isCovered = _IsRangeCovered(ec, tfSelection.range, pRangeComposition);
         pRangeComposition->Release();

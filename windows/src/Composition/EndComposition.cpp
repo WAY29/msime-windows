@@ -96,6 +96,12 @@ void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pC
         *result = S_OK;
     }
 
+    if (_gameInputRange)
+    {
+        _ReleaseGameInput();
+        return;
+    }
+
     if (_pComposition != nullptr)
     {
         // Every operation below crosses COM and can re-enter
@@ -187,6 +193,11 @@ void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pC
 HRESULT CMetasequoiaIME::_EndComposition(_In_opt_ ITfContext *pContext, _In_opt_ ITfComposition *expectedComposition,
                                          bool bypassFocusValidation)
 {
+    if (_gameInputRange && !expectedComposition && pContext == _pContext)
+    {
+        _ReleaseGameInput();
+        return S_OK;
+    }
     ITfComposition *target = expectedComposition ? expectedComposition : _pComposition;
     if (pContext == nullptr || target == nullptr)
     {

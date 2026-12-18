@@ -10,6 +10,7 @@
 #include <string>
 #include "FanyDefines.h"
 #include "Ipc.h"
+#include "GameCandidateAnchor.h"
 #include "char_classify.h"
 #include "stats_collector.h"
 
@@ -1248,7 +1249,26 @@ STDAPI CMetasequoiaIME::OnCompositionTerminated(TfEditCookie ecWrite, _In_ ITfCo
 
 BOOL CMetasequoiaIME::_IsComposing()
 {
-    return _pComposition != nullptr;
+    return _pComposition != nullptr || _gameInputRange != nullptr;
+}
+
+HRESULT CMetasequoiaIME::_GetCompositionRange(_Out_ ITfRange **range)
+{
+    *range = nullptr;
+    if (_gameInputRange)
+        return _gameInputRange->Clone(range);
+    return _pComposition ? _pComposition->GetRange(range) : E_FAIL;
+}
+
+void CMetasequoiaIME::_ReleaseGameInput()
+{
+    ITfRange *range = _gameInputRange;
+    ITfContext *owner = _pContext;
+    _pContext = nullptr;
+    _SetComposition(nullptr);
+    range->Release();
+    if (owner)
+        owner->Release();
 }
 
 //+---------------------------------------------------------------------------
@@ -1257,12 +1277,13 @@ BOOL CMetasequoiaIME::_IsComposing()
 //
 //----------------------------------------------------------------------------
 
-void CMetasequoiaIME::_SetComposition(_In_ ITfComposition *pComposition)
+void CMetasequoiaIME::_SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange)
 {
-    QueueTsfHostWindowDiagnostic(pComposition ? L"composition-start" : L"composition-clear",
+    QueueTsfHostWindowDiagnostic(pComposition || gameInputRange ? L"composition-start" : L"composition-clear",
                                  fmt::format(L"epoch={}", _compositionEpoch.load(std::memory_order_acquire)));
     _pComposition = pComposition;
-    _compositionFocusWindow = ::GetFocus();
+    _gameInputRange = gameInputRange;
+    _compositionFocusWindow = _IsComposing() ? ::GetFocus() : nullptr;
     _compositionStatsCaptured.store(false, std::memory_order_release);
     uint64_t nextEpoch = _compositionEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (nextEpoch == 0)
@@ -1439,6 +1460,45 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
     if (_pComposition)
         return _InsertTextToComposition(ec, pContext, pstrAddString);
 
+    if (_gameInputRange)
+    {
+        const HWND window = _compositionFocusWindow;
+        const uint64_t token = _CaptureFocusSessionToken();
+        const uint64_t epoch = _CaptureCompositionEpoch();
+        ITfRange *bookmark = _gameInputRange;
+        bookmark->AddRef();
+        const auto current = [&] {
+            return _IsKeyEditTargetCurrent(token, pContext, 0) && _IsCompositionEpochCurrent(epoch) &&
+                   _gameInputRange == bookmark && CandidateUiLessPolicy::IsGameTextWindow(window);
+        };
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        BOOL empty = FALSE;
+        const HRESULT hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+        const bool matches = hr == S_OK && fetched == 1 && selection.range && current() &&
+                             bookmark->IsEmpty(ec, &empty) == S_OK && empty &&
+                             _IsRangeCovered(ec, selection.range, bookmark);
+        if (selection.range)
+            selection.range->Release();
+        bookmark->Release();
+        if (!matches)
+            return S_FALSE;
+
+        // SetText outside a composition creates a temporary IME result too. SDL takes
+        // WM_CHAR directly. Dispatch on the owning thread only, without a queued retry.
+        const std::wstring_view text(pstrAddString->Get(), pstrAddString->GetLength());
+        if (std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == 0x7f; }))
+            return S_FALSE;
+        for (wchar_t unit : text)
+        {
+            if (!current())
+                return S_FALSE;
+            ::SendMessageW(window, WM_CHAR, unit, 1);
+        }
+        MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), text.size()));
+        return current() ? S_OK : S_FALSE;
+    }
+
     _voiceCompositionActive = false;
     HRESULT hr = E_FAIL;
 
@@ -1490,7 +1550,7 @@ HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *
         }
         _lastCandidateRequestId = requestId;
     }
-    if (text.find(L'\n') != std::wstring::npos)
+    if (!_gameInputRange && text.find(L'\n') != std::wstring::npos)
     {
         const HRESULT hr = _CommitMultilineCandidate(ec, pContext, text);
         if (completedHere)
@@ -1525,7 +1585,7 @@ HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *
         return hr;
     hr = _HandleCompleteCommitFirst(ec, pContext);
     if (completedHere)
-        *completedHere = hr == S_OK && !_pComposition;
+        *completedHere = hr == S_OK && !_IsComposing();
     return hr;
 }
 

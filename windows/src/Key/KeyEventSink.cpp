@@ -945,7 +945,7 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
 
     // Switching EDIT controls need not change the TSF document. Classify the new field's
     // first key against an empty projection while cancelling the old preedit on its owner.
-    if (_pComposition && _compositionFocusWindow && !_localSessionResetPending.load(std::memory_order_acquire))
+    if (_IsComposing() && _compositionFocusWindow && !_localSessionResetPending.load(std::memory_order_acquire))
     {
         const HWND focus = ::GetFocus();
         if (focus && focus != _compositionFocusWindow)
