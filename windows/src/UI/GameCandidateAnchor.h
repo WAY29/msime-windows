@@ -31,7 +31,7 @@ inline std::optional<Point> ResolveGameAnchor()
     if (!toScreen(foreground, start) || !toScreen(foreground, end))
         return std::nullopt;
 
-    std::optional<Point> caret, mouse;
+    std::optional<Point> caret, mouse, messagePoint;
     GUITHREADINFO info{sizeof(info)};
     if (GetGUIThreadInfo(thread, &info) && info.hwndCaret && info.hwndCaret == info.hwndFocus &&
         GetAncestor(info.hwndCaret, GA_ROOT) == foreground && IsWindowVisible(info.hwndCaret) &&
@@ -46,11 +46,21 @@ inline std::optional<Point> ResolveGameAnchor()
     // GameAnchor still requires a physical position inside the current foreground client.
     POINT position{};
     if (GetPhysicalCursorPos(&position))
+    {
         mouse = Point{position.x, position.y};
+        if (position.x == start.x && position.y == start.y)
+        {
+            const DWORD packed = GetMessagePos();
+            const POINTS snapshot = MAKEPOINTS(packed);
+            POINT point{snapshot.x, snapshot.y};
+            if (LogicalToPhysicalPointForPerMonitorDPI(foreground, &point))
+                messagePoint = Point{point.x, point.y};
+        }
+    }
 
     const UINT dpi = GetDpiForWindow(foreground);
     if (!dpi || GetForegroundWindow() != foreground)
         return std::nullopt;
-    return GameAnchor({start.x, start.y, end.x + 1, end.y + 1}, caret, mouse, static_cast<int>(dpi));
+    return GameAnchor({start.x, start.y, end.x + 1, end.y + 1}, caret, mouse, static_cast<int>(dpi), messagePoint);
 }
 } // namespace CandidateUiLessPolicy

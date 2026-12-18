@@ -85,5 +85,24 @@ int main()
     const auto pointer = GameAnchor({0, 0, 3840, 2160}, std::nullopt, Point{450, 350}, 192);
     if (!pointer || pointer->x != 450 || pointer->y != 374)
         return 17;
+    const Bounds primary{0, 0, 3840, 2160};
+    const Point origin{0, 0};
+    const auto saved = GameAnchor(primary, std::nullopt, origin, 192, Point{950, 576});
+    if (!saved || saved->x != 950 || saved->y != 600)
+        return 18;
+    for (const Point stale : {origin, Point{-20, 800}})
+    {
+        const auto fallback = GameAnchor(primary, std::nullopt, origin, 192, stale);
+        if (!fallback || fallback->x != 1920 || fallback->y != 1620)
+            return 19;
+    }
+    const auto left = GameAnchor(client, std::nullopt, Point{-3840, 0}, 192, mouse);
+    if (!left || left->x != mouse.x || left->y != mouse.y + 24)
+        return 20;
+    const auto text = GameAnchor(primary, Point{20, 30}, origin, 192, Point{950, 576});
+    if (!text || text->x != 20 || text->y != 30)
+        return 21;
+    if (GameAnchor(primary, std::nullopt, Point{-10, 100}, 192, Point{950, 576}))
+        return 22;
     return 0;
 }

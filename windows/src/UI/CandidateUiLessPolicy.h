@@ -28,7 +28,8 @@ struct Bounds
     int left, top, right, bottom;
 };
 
-inline std::optional<Point> GameAnchor(Bounds client, std::optional<Point> caret, std::optional<Point> mouse, int dpi)
+inline std::optional<Point> GameAnchor(Bounds client, std::optional<Point> caret, std::optional<Point> mouse, int dpi,
+                                       std::optional<Point> messagePoint = std::nullopt)
 {
     const auto inside = [client](Point p) {
         return p.x >= client.left && p.x < client.right && p.y >= client.top && p.y < client.bottom;
@@ -37,6 +38,17 @@ inline std::optional<Point> GameAnchor(Bounds client, std::optional<Point> caret
         return caret;
     if (!mouse || !inside(*mouse))
         return std::nullopt;
+
+    // A captured pointer can be parked at the client origin. Keep the window above the game
+    // even if the last message has the same placeholder or came from a different display.
+    if (mouse->x == client.left && mouse->y == client.top)
+    {
+        if (!messagePoint || !inside(*messagePoint) ||
+            (messagePoint->x == client.left && messagePoint->y == client.top))
+            return Point{client.left + (client.right - client.left) / 2,
+                         client.top + (client.bottom - client.top) * 3 / 4};
+        mouse = messagePoint;
+    }
 
     // Clear the pointer by 12 DIPs. Keep the anchor on the same screen so Server can flip the card above it.
     mouse->y += (12 * dpi + 48) / 96;
