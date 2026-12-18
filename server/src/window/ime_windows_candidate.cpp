@@ -396,14 +396,21 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
 
     if (message == WM_MOVE_CANDIDATE_WINDOW)
     {
-        g_candidate_move_msg_pending.store(false);
+        // A correction carries the page that requested it. Ordinary moves share the pending slot.
+        const bool correction = wParam != 0;
+        if (!correction)
+            g_candidate_move_msg_pending.store(false);
+        else if (wParam != Global::LoadCandidatePageSnapshot()->generation)
+            return 0;
         CAND_DIAG_LOGF(L"move message caret=({},{}) {}", Global::Point[0], Global::Point[1],
                        DescribeCandidateHostState());
         if (!::is_global_wnd_cand_shown)
         {
             return 0;
         }
-        const bool forceLayout = g_candidate_force_layout.exchange(false);
+        if (correction)
+            g_candidate_session_anchor_valid = false;
+        const bool forceLayout = g_candidate_force_layout.exchange(false) || correction;
         const POINT layoutCaret = GetCandidateLayoutCaret();
         ArmCaretFallback(hwnd);
         const bool sameCaret = g_last_placed_caret_x == layoutCaret.x && g_last_placed_caret_y == layoutCaret.y;

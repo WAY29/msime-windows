@@ -44,6 +44,8 @@ constexpr std::uint32_t ServerCompositionCancel = 1u << 9;
 constexpr std::uint32_t FocusFieldAttestation = 1u << 10;
 // Optional: plain voice insert packets carry IDs acknowledged by the TSF edit session.
 constexpr std::uint32_t VoiceInsertReceipt = 1u << 11;
+// Optional one-shot MoveCandidateWnd correction after a provisional first placement.
+constexpr std::uint32_t CandidateAnchorCorrection = 1u << 12;
 constexpr std::uint32_t Capabilities = RequestIds | FocusEpochs | FramedVoice;
 constexpr std::uint32_t RequiredCapabilities = RequestIds | FocusEpochs;
 

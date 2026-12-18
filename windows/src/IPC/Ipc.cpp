@@ -520,7 +520,8 @@ bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole)
                 FanyImeProtocol::CompositionRestore | FanyImeProtocol::CaretStateIndicator |
                 FanyImeProtocol::TrilingualCycle | FanyImeProtocol::InputStateShortcuts |
                 FanyImeProtocol::TemporaryJapaneseLongVowel | FanyImeProtocol::ServerCompositionCancel |
-                FanyImeProtocol::FocusFieldAttestation | FanyImeProtocol::VoiceInsertReceipt);
+                FanyImeProtocol::FocusFieldAttestation | FanyImeProtocol::VoiceInsertReceipt |
+                FanyImeProtocol::CandidateAnchorCorrection);
         BOOL ret = WriteFile(hPipeHandle, &hello, sizeof(hello), &bytesWritten, NULL);
         // Never authorize keys from merely writing a hello. An old Server
         // without negotiation times out into the existing raw-input fallback.
@@ -1948,6 +1949,9 @@ int SendMoveCandidateWndEventToUIProcessViaNamedPipe()
     // The caller has already staged the new caret point in namedpipeData.
     namedpipeData.request_id = 0;
     namedpipeData.event_type = FanyImePipeEventType::MoveCandidateWnd;
+    // The game presenter sends just one move, when it receives its first valid text extent.
+    if (Global::GameCandidateAnchor && (negotiatedServerCapabilities & FanyImeProtocol::CandidateAnchorCorrection))
+        namedpipeData.modifiers_down |= FanyImePipeFlags::CandidateAnchorCorrection;
     return SendToNamedpipe() ? 0 : -1;
 }
 

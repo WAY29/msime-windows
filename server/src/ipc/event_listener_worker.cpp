@@ -476,10 +476,22 @@ void WorkerThread()
 
         case TaskType::MoveCandidate: {
             static int cnt = 0;
+            const bool correction = (task.pipe_data.modifiers_down & FanyImePipeFlags::CandidateAnchorCorrection) &&
+                                    ClientNegotiatedCandidateAnchorCorrection(task.client_id);
+            if (correction && (IsUiLessMode() || !CandidateUiOwnerIsCurrent({task.client_id, task.activation_epoch})))
+                break;
             ::ReadDataFromNamedPipe(0b001000);
             CAND_DIAG_LOGF(L"task MoveCandidate client={} epoch={} caret=({},{})", task.client_id,
                            task.activation_epoch, Global::Point[0], Global::Point[1]);
             PostCaretStatePosition(Global::Point[0], Global::Point[1]);
+            // A first placement must survive same-line move coalescing without rebuilding the page.
+            if (correction)
+            {
+                const auto page = Global::LoadCandidatePageSnapshot();
+                if (page->generation &&
+                    PostMessage(::global_hwnd, WM_MOVE_CANDIDATE_WINDOW, static_cast<WPARAM>(page->generation), 0))
+                    break;
+            }
             bool expected = false;
             if (!g_candidate_move_msg_pending.compare_exchange_strong(expected, true))
             {

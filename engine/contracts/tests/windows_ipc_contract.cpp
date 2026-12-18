@@ -39,6 +39,14 @@ int main()
     CHECK(FanyImePipeEventType::InputStateAction == 17);
     CHECK(FanyImeProtocol::InputStateShortcuts == (1u << 7));
     CHECK(FanyImeProtocol::TemporaryJapaneseLongVowel == (1u << 8));
+    CHECK(FanyImeProtocol::CandidateAnchorCorrection == (1u << 12));
+    CHECK((FanyImePipeFlags::CandidateAnchorCorrection & FanyImePipeFlags::UiLess) == 0);
+    const auto anchorCaps = FanyImeProtocol::Capabilities | FanyImeProtocol::CandidateAnchorCorrection;
+    const auto anchorHello = FanyImeProtocol::Hello(7, 127, anchorCaps);
+    CHECK(FanyImeProtocol::Negotiate(anchorHello).capabilities == FanyImeProtocol::Capabilities);
+    CHECK(FanyImeProtocol::Negotiate(FanyImeProtocol::Hello(7, 128), anchorCaps).capabilities ==
+          FanyImeProtocol::Capabilities);
+    CHECK(FanyImeProtocol::Negotiate(anchorHello, anchorCaps).capabilities == anchorCaps);
     const auto receiptCaps = FanyImeProtocol::Capabilities | FanyImeProtocol::VoiceInsertReceipt;
     const auto receiptHello = FanyImeProtocol::Hello(7, 123, receiptCaps);
     CHECK((FanyImeProtocol::Negotiate(receiptHello).capabilities & FanyImeProtocol::VoiceInsertReceipt) == 0);

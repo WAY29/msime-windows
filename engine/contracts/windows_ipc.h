@@ -190,6 +190,8 @@ constexpr std::uint32_t DirectHelpcodeEndTriggerRewrite = 0x00800000u;
 // only sets it after the Server turned the feature on and CompositionRestore was negotiated; the Server strips it
 // before any key-modifier policy runs.
 constexpr std::uint32_t PagingHelpcodeRewrite = 0x00400000u;
+// MoveCandidateWnd only. The first usable text extent replaces a provisional position.
+constexpr std::uint32_t CandidateAnchorCorrection = 0x00200000u;
 
 constexpr std::uint32_t EncodeImeSwitchCapsLockSnapshot(bool enabled)
 {

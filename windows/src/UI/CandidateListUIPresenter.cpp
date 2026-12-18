@@ -1072,7 +1072,7 @@ VOID CCandidateListUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
     if (_notifyGameOnly)
     {
         if (!_pTextService || _pTextService->_pCandidateListUIPresenter != this || !Global::GameCandidateAnchor ||
-            !lpRect || Global::Point[1] == Global::INVALID_Y ||
+            !lpRect || (lpRect->left == 0 && lpRect->top == 0) || Global::Point[1] == Global::INVALID_Y ||
             !Global::GameCandidateAnchor->AcceptLayout({Global::Point[0], Global::Point[1]},
                                                        lpRect->bottom - lpRect->top))
             return;
