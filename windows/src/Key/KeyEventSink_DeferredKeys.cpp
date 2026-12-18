@@ -839,6 +839,7 @@ bool CMetasequoiaIME::_QueueDeferredKeyDown(_In_ ITfContext *pContext, WPARAM wP
                    ? DeferredKeyDown::Kind::ApplicationText
                    : DeferredKeyDown::Kind::KeyDown;
     key.context = pContext;
+    key.focusWindow = ::GetFocus();
     key.wParam = wParam;
     key.lParam = lParam;
     key.translatedWch = translatedWch;
@@ -885,6 +886,7 @@ bool CMetasequoiaIME::_QueueDeferredPreservedKey(_In_ ITfContext *pContext, REFG
     DeferredKeyDown key;
     key.kind = DeferredKeyDown::Kind::PreservedKey;
     key.context = pContext;
+    key.focusWindow = ::GetFocus();
     key.preservedKey = preservedKey;
     key.focusGeneration = _deferredKeyFocusGeneration;
     key.queuedAt = std::chrono::steady_clock::now();
@@ -1056,6 +1058,7 @@ bool CMetasequoiaIME::_IsDeferredKeyReplayCurrent(uint64_t replayToken, uint64_t
 {
     return replayToken != 0 && _hasDeferredKeyInFlight && _deferredKeyReplayToken == replayToken &&
            focusGeneration == _deferredKeyFocusGeneration && _deferredKeyInFlight.focusGeneration == focusGeneration &&
+           (!_deferredKeyInFlight.focusWindow || _deferredKeyInFlight.focusWindow == ::GetFocus()) &&
            (expectedContext == nullptr || _deferredKeyInFlight.context == expectedContext);
 }
 
@@ -1169,7 +1172,7 @@ void CMetasequoiaIME::_DrainOneDeferredKeyDown()
     }
     const uint64_t replayToken = _deferredKeyReplayToken;
     const uint64_t focusToken = _CaptureFocusSessionToken();
-    if (key.focusGeneration != _deferredKeyFocusGeneration)
+    if (key.focusGeneration != _deferredKeyFocusGeneration || (key.focusWindow && key.focusWindow != ::GetFocus()))
     {
         // All queued keys belong to the focused top context that captured
         // them. Never dispatch into another editor after another focus change.

@@ -630,6 +630,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
 
         Kind kind = Kind::KeyDown;
         ITfContext *context = nullptr;
+        HWND focusWindow = nullptr;
         WPARAM wParam = 0;
         LPARAM lParam = 0;
         WCHAR translatedWch = L'\0';
@@ -840,6 +841,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
 
     // the current composition object.
     ITfComposition *_pComposition;
+    HWND _compositionFocusWindow = nullptr;
 
     // guidatom for the display attibute.
     TfGuidAtom _gaDisplayAttributeInput;

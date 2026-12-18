@@ -923,6 +923,15 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
         return S_OK;
     }
 
+    // Switching EDIT controls need not change the TSF document. Classify the new field's
+    // first key against an empty projection while cancelling the old preedit on its owner.
+    if (_pComposition && _compositionFocusWindow && !_localSessionResetPending.load(std::memory_order_acquire))
+    {
+        const HWND focus = ::GetFocus();
+        if (focus && focus != _compositionFocusWindow)
+            _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
+    }
+
     // Backspace hold guard (#347). This sink sees every key-down, including the
     // ones later handed back to the application, so the arm state is refreshed
     // here as well as in _DispatchKeyDown. A suppressed repeat never reaches

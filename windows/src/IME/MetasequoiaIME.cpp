@@ -431,6 +431,9 @@ bool CMetasequoiaIME::_IsKeyEditTargetCurrent(uint64_t focusToken, _In_ ITfConte
         return false;
     if (_pContext && _pContext != context && !_IsSameComObject(_pContext, context))
         return false;
+    // Legacy EDIT controls can share a TSF context even though their keyboard focus moved.
+    if (_pContext && _compositionFocusWindow && _compositionFocusWindow != ::GetFocus())
+        return false;
     return !deferredReplayToken ||
            _IsDeferredKeyReplayCurrent(deferredReplayToken, _deferredKeyFocusGeneration, context);
 }

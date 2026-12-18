@@ -29,6 +29,13 @@ struct ITfContext
 {
 };
 
+using HWND = unsigned;
+HWND focusWindow = 1;
+HWND GetFocus()
+{
+    return focusWindow;
+}
+
 struct CMetasequoiaIME
 {
     ITfThreadMgr threadMgr;
@@ -38,6 +45,7 @@ struct CMetasequoiaIME
     }
     ITfContext *top = nullptr;
     ITfContext *_pContext = nullptr;
+    HWND _compositionFocusWindow = 0;
     bool _hasDeferredKeyInFlight = true;
     uint64_t _deferredKeyReplayToken = 9;
     uint64_t _deferredKeyFocusGeneration = 1;
@@ -45,6 +53,7 @@ struct CMetasequoiaIME
     {
         uint64_t focusGeneration = 1;
         ITfContext *context = nullptr;
+        HWND focusWindow = 0;
     } _deferredKeyInFlight;
     bool _IsFocusSessionCurrent(uint64_t token, ITfContext *context) const
     {
@@ -253,6 +262,21 @@ int main()
     service.threadMgr.focused = false;
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
     service.threadMgr.focused = true;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    // Win32 EDIT controls can share a single TSF top context. A focus change must still
+    // reject the old key, and a pushed result has no deferred key to validate against.
+    service._deferredKeyInFlight.focusWindow = 1;
+    service._compositionFocusWindow = 1;
+    focusWindow = 2;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 0));
+    service._pContext = nullptr;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    service._deferredKeyInFlight.focusWindow = 2;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    focusWindow = 0;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    service._deferredKeyInFlight.focusWindow = 0;
     CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
     ++service._deferredKeyFocusGeneration;
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
