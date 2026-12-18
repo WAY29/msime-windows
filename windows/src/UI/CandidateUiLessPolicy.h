@@ -59,17 +59,10 @@ inline std::optional<Point> GameAnchor(Bounds client, std::optional<Point> caret
 
 // Mirrors the _isShowMode decision in CCandidateListUIPresenter::BeginUIElement.
 // true means the IME draws the candidate UI; false means the host does.
-constexpr bool ImeDrawsElement(bool host_show, bool ignore_host_ui_less, bool activate_ui_less)
+constexpr bool ImeDrawsElement(bool host_show, bool ignore_host_ui_less, bool activate_ui_less, bool gameCompat = false,
+                               bool hasAnchor = false)
 {
-    if (ignore_host_ui_less)
-    {
-        return true;
-    }
-    if (activate_ui_less)
-    {
-        return false;
-    }
-    return host_show;
+    return ignore_host_ui_less || !UseHostPage(activate_ui_less, !host_show, gameCompat, hasAnchor);
 }
 
 // The first key of a composition is sent before that composition's

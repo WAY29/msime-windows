@@ -450,6 +450,8 @@ STDAPI CCandidateListUIPresenter::GetGUID(GUID *pguid)
 
 STDAPI CCandidateListUIPresenter::Show(BOOL showCandidateWindow)
 {
+    if (_notifyGameOnly || _asyncCleanupPending)
+        return S_OK;
     if (showCandidateWindow)
     {
         if (_hideWindow || !_isShowMode)
@@ -547,6 +549,11 @@ STDAPI CCandidateListUIPresenter::GetDocumentMgr(ITfDocumentMgr **ppdim)
 
 STDAPI CCandidateListUIPresenter::GetCount(UINT *pCandidateCount)
 {
+    if (_notifyGameOnly)
+    {
+        *pCandidateCount = 0;
+        return S_OK;
+    }
     if (!_isShowMode)
     {
         _LoadUiLessCandidatesFromSharedMemory();
@@ -579,6 +586,11 @@ STDAPI CCandidateListUIPresenter::GetSelection(UINT *pSelectedCandidateIndex)
 
 STDAPI CCandidateListUIPresenter::GetString(UINT uIndex, BSTR *pbstr)
 {
+    if (_notifyGameOnly)
+    {
+        *pbstr = nullptr;
+        return E_INVALIDARG;
+    }
     if (!_isShowMode)
     {
         _LoadUiLessCandidatesFromSharedMemory();
@@ -652,6 +664,8 @@ STDAPI CCandidateListUIPresenter::SetSelection(UINT nIndex)
 
 STDAPI CCandidateListUIPresenter::Finalize(void)
 {
+    if (_notifyGameOnly || _asyncCleanupPending)
+        return S_FALSE;
     _CandidateChangeNotification(CAND_ITEM_SELECT);
     return S_OK;
 }
@@ -664,6 +678,8 @@ STDAPI CCandidateListUIPresenter::Finalize(void)
 
 STDAPI CCandidateListUIPresenter::Abort(void)
 {
+    if (_notifyGameOnly || _asyncCleanupPending)
+        return S_FALSE;
     _RequestCancelComposition();
     _EndCandidateList();
     return S_OK;
@@ -703,7 +719,7 @@ STDAPI CCandidateListUIPresenter::OnKeyDown(_In_ WPARAM wParam, _In_ LPARAM lPar
     wParam;
     lParam;
 
-    *pIsEaten = TRUE;
+    *pIsEaten = (_notifyGameOnly || _asyncCleanupPending) ? FALSE : TRUE;
     return S_OK;
 }
 
@@ -755,14 +771,13 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
         goto Exit;
     }
 
-    // Do not offer a second, host-drawn list underneath the active input surface.
-    if (Global::GameCandidateAnchor)
-    {
-        _isShowMode = TRUE;
-        return S_OK;
-    }
+    // Begin/End belong to this presenter even when the Server owns the window. The game
+    // anchor can already belong to the next composition when our deferred cleanup runs.
+    _notifyGameOnly = Global::GameCandidateAnchor.has_value();
     BeginUIElement();
     _candidateWindowVisible = FALSE;
+    if (_notifyGameOnly)
+        return S_OK;
 
     RECT rcTextExt;
     POINT anchor;
@@ -1299,13 +1314,11 @@ HRESULT CCandidateListUIPresenter::BeginUIElement()
     // page that the skipped key never built.
     const bool wasUiLess = Global::IsUiLessMode();
 
-    // Hosts that activate with TF_TMF_UIELEMENTENABLEDONLY (typical for games)
-    // must never get an IME-owned candidate HWND, even if BeginUIElement left
-    // pbShow TRUE. A host that answers pbShow=FALSE also owns its rendering,
-    // whatever the activation flags said: that answer is per composition and
-    // is the one that describes the text the user is typing now.
-    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(
-        hostShow != FALSE, Global::IgnoreHostUiLess, _pTextService->_IsUiLessMode() != FALSE || Global::GameCompatMode);
+    // Game compatibility already chose the renderer for the first key. Keep that choice
+    // while registering the UI element, including when the host answers pbShow=FALSE.
+    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(hostShow != FALSE, Global::IgnoreHostUiLess,
+                                                                        _pTextService->_IsUiLessMode() != FALSE,
+                                                                        Global::GameCompatMode, _notifyGameOnly);
     _isShowMode = imeDrawsElement ? TRUE : FALSE;
     Global::CandidateUiLessMode = (imeDrawsElement == false);
     _requestUiLessPageOnStart =

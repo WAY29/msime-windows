@@ -104,5 +104,15 @@ int main()
         return 21;
     if (GameAnchor(primary, std::nullopt, Point{-10, 100}, 192, Point{950, 576}))
         return 22;
+    // The BeginUIElement answer must not swap the renderer chosen on the first game key.
+    for (bool hostShow : {false, true})
+    {
+        for (bool uiOnly : {false, true})
+        {
+            if (!ImeDrawsElement(hostShow, false, uiOnly, true, true) ||
+                ImeDrawsElement(hostShow, false, uiOnly, true, false))
+                return 23;
+        }
+    }
     return 0;
 }

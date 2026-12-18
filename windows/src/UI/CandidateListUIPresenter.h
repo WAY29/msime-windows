@@ -156,6 +156,9 @@ class CCandidateListUIPresenter : public CTfTextLayoutSink,
     CMetasequoiaIME *_pTextService;
     LONG _refCount;
     BOOL _candidateUiSessionActive;
+    // This game composition uses the Server window. Keep its TSF lifetime visible to the host,
+    // but never offer the local placeholder as a second selectable list.
+    bool _notifyGameOnly = false;
     // Caret last delivered to Server by Show/Move. Some hosts (WeChat) raise a
     // dozen identical layout changes per key; resending each one floods Main.
     bool _hasSentCaretPoint = false;
