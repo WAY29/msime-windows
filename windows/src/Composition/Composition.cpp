@@ -1502,31 +1502,32 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
     return hr;
 }
 
-HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text)
+HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text,
+                                              _Out_opt_ bool *completedHere)
 {
+    if (completedHere)
+        *completedHere = false;
     if (text.find(L'\n') != std::wstring::npos)
     {
-        return _CommitMultilineCandidate(ec, pContext, text);
+        const HRESULT hr = _CommitMultilineCandidate(ec, pContext, text);
+        if (completedHere)
+            *completedHere = hr == S_OK && !_pComposition;
+        return hr;
     }
 
     CStringRange candidate;
     candidate.Set(text.c_str(), text.length());
     const uint64_t epoch = _CaptureCompositionEpoch();
-    HRESULT hr = _InsertTextToComposition(ec, pContext, &candidate);
-    // SetText 可重入 OnCompositionTerminated。宿主已经接管旧组合时，即使返回失败，
-    // 也不能把同一候选再写到当前选区，或结束回调中新建的组合。
-    if (FAILED(hr) && _IsCompositionEpochCurrent(epoch))
-    {
-        hr = _AddComposingAndChar(ec, pContext, &candidate);
-    }
+    HRESULT hr = _pComposition ? _InsertTextToComposition(ec, pContext, &candidate)
+                               : _AddCharAndFinalize(ec, pContext, &candidate, true);
+    // 宿主可能在 SetText 内结束组合。此时也不能把余码或配对标点的光标移动应用到新组合。
     if (!_IsCompositionEpochCurrent(epoch))
-    {
         return S_OK;
-    }
-    if (SUCCEEDED(hr))
-    {
-        _HandleCompleteCommitFirst(ec, pContext);
-    }
+    if (hr != S_OK)
+        return hr;
+    hr = _HandleCompleteCommitFirst(ec, pContext);
+    if (completedHere)
+        *completedHere = hr == S_OK && !_pComposition;
     return hr;
 }
 
@@ -1600,7 +1601,25 @@ HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfConte
         return FAILED(hr) ? hr : E_FAIL;
     }
 
-    hr = SafeRangeSetText(pRangeComposition, ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
+    if (!_IsCompositionEpochCurrent(epoch))
+    {
+        pRangeComposition->Release();
+        return S_FALSE;
+    }
+    const auto length = pstrAddString->GetLength();
+    hr = SafeRangeSetText(pRangeComposition, ec, 0, pstrAddString->Get(), static_cast<LONG>(length));
+    if (FAILED(hr) && _IsCompositionEpochCurrent(epoch))
+    {
+        // 有些宿主已经写入却返回失败。只回读原范围，多读一个字符排除前缀相同，绝不向选区重写。
+        std::wstring actual(length + 1, L'\0');
+        ULONG fetched = 0;
+        if (SUCCEEDED(SafeRangeGetText(pRangeComposition, ec, 0, actual.data(), static_cast<ULONG>(actual.size()),
+                                       &fetched)) &&
+            fetched == length && actual.compare(0, length, pstrAddString->Get(), length) == 0)
+        {
+            hr = S_OK;
+        }
+    }
     if (SUCCEEDED(hr) && _IsCompositionEpochCurrent(epoch))
     {
         TF_SELECTION tfSelection;

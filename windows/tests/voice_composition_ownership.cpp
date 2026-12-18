@@ -1,6 +1,7 @@
 // Production write/cancel bodies run with an in-memory text store. No windows or installed TIP.
 #include <windows.h>
 #include <msctf.h>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -110,6 +111,12 @@ HRESULT SafeRangeSetText(TestRange *range, TfEditCookie, DWORD, const wchar_t *t
         range->duringWrite();
     return range->writeResult;
 }
+HRESULT SafeRangeGetText(TestRange *range, TfEditCookie, DWORD, wchar_t *text, ULONG length, ULONG *fetched)
+{
+    *fetched = (std::min)(length, static_cast<ULONG>(range->text.size()));
+    std::copy_n(range->text.data(), *fetched, text);
+    return S_OK;
+}
 
 class CMetasequoiaIME
 {
@@ -122,6 +129,7 @@ class CMetasequoiaIME
     int _gaDisplayAttributeInput = 0;
     int cancels = 0;
     int commits = 0;
+    int multilineCommits = 0;
     uint64_t epoch = 1;
     uint64_t _CaptureCompositionEpoch() const
     {
@@ -131,10 +139,12 @@ class CMetasequoiaIME
     {
         return epoch == expected;
     }
-    HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &);
+    HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &, bool * = nullptr);
     HRESULT _CommitMultilineCandidate(TfEditCookie, TestContext *, const std::wstring &)
     {
-        return E_NOTIMPL;
+        ++multilineCommits;
+        _pComposition = nullptr;
+        return S_OK;
     }
     HRESULT _AddComposingAndChar(TfEditCookie, TestContext *, CStringRange *, bool = false);
     HRESULT _AddCharAndFinalize(TfEditCookie, TestContext *, CStringRange *, bool = false);
@@ -202,11 +212,40 @@ int main()
                 if (restart)
                     ime._StartComposition(&next);
             };
-            check(ime._CommitCandidateText(0, &previous, L"test") == S_OK && previous.range.writes == 1 &&
-                      previous.selections == 0 && next.range.writes == 0 && ime.commits == 0 &&
+            bool completed = true;
+            check(ime._CommitCandidateText(0, &previous, L"test", &completed) == S_OK && !completed &&
+                      previous.range.writes == 1 && previous.selections == 0 && next.range.writes == 0 &&
+                      ime.commits == 0 &&
                       (restart ? ime._pComposition && ime._pComposition->range == &next.range : !ime._pComposition),
                   "host termination during commit never replays a candidate or finalizes a newer composition");
         }
+    }
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        bool completed = false;
+        check(ime._CommitCandidateText(0, &target, L"test", &completed) == S_OK && completed &&
+                  target.range.writes == 1 && target.range.text == L"test",
+              "a candidate without a composition is inserted once at the selection");
+        ime._StartComposition(&target);
+        completed = false;
+        check(ime._CommitCandidateText(0, &target, L"a\nb", &completed) == S_OK && completed &&
+                  ime.multilineCommits == 1 && target.range.writes == 1,
+              "multiline completion permits the caller to continue without inserting again");
+    }
+    for (const bool accepted : {false, true})
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        ime._StartComposition(&target);
+        target.range.writeResult = E_FAIL;
+        if (!accepted)
+            target.range.duringWrite = [&] { target.range.text = L"test-more"; };
+        bool completed = false;
+        const HRESULT result = ime._CommitCandidateText(0, &target, L"test", &completed);
+        check(target.range.writes == 1 && completed == accepted && ime.commits == (accepted ? 1 : 0) &&
+                  result == (accepted ? S_OK : E_FAIL),
+              "an ambiguous write is confirmed by the exact original range, never retried");
     }
     {
         CMetasequoiaIME ime;

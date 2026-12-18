@@ -17,7 +17,7 @@ for path, names in (
     for name in names:
         marker = "HRESULT CMetasequoiaIME::" + name + "("
         start = source.index(marker)
-        signature = source[start:source.index("{", start)].strip().replace("_In_ ", "")
+        signature = source[start:source.index("{", start)].strip().replace("_In_ ", "").replace("_Out_opt_ ", "")
         body = extract_body(source, marker)
         generated += signature + "\n" + body + "\n"
 output.write_text(generated, encoding="utf-8")

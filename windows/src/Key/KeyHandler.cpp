@@ -407,20 +407,15 @@ HRESULT CMetasequoiaIME::_HandleCommitCandidateAndContinue(TfEditCookie ec, _In_
 
     if (!commitText.empty())
     {
-        CStringRange commitRange;
-        commitRange.Set(commitText.c_str(), commitText.length());
-        HRESULT hr = _InsertTextToComposition(ec, pContext, &commitRange);
-        if (FAILED(hr))
-        {
-            hr = _AddComposingAndChar(ec, pContext, &commitRange);
-        }
-        if (FAILED(hr))
-        {
+        bool completedHere = false;
+        const HRESULT hr = _CommitCandidateText(ec, pContext, commitText, &completedHere);
+        if (!completedHere)
             return hr;
-        }
     }
-
-    _HandleCompleteCommitFirst(ec, pContext);
+    else
+    {
+        _HandleCompleteCommitFirst(ec, pContext);
+    }
 
     if (remainder.empty() || pCompositionProcessorEngine == nullptr)
     {
@@ -1700,36 +1695,22 @@ HRESULT CMetasequoiaIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITf
     GlobalIme::word_for_creating_word.clear();
     GlobalIme::pending_create_word_preedit.clear();
 
-    CStringRange punctuationString;
-    punctuationString.Set(punctuationCommitText.c_str(), punctuationCommitText.length());
-
     if (hasActiveComposition)
     {
-        hr = _InsertTextToComposition(ec, pContext, &punctuationString);
-        if (FAILED(hr))
-        {
-            hr = _AddComposingAndChar(ec, pContext, &punctuationString);
-        }
-        if (FAILED(hr))
-        {
+        bool completedHere = false;
+        hr = _CommitCandidateText(ec, pContext, punctuationCommitText, &completedHere);
+        if (!completedHere)
             return hr;
-        }
     }
     else
     {
+        CStringRange punctuationString;
+        punctuationString.Set(punctuationCommitText.c_str(), punctuationCommitText.length());
         hr = _AddCharAndFinalize(ec, pContext, &punctuationString);
         if (FAILED(hr))
         {
             return hr;
         }
-    }
-
-    if (hasActiveComposition)
-    {
-        _HandleCompleteCommitFirst(ec, pContext);
-    }
-    else
-    {
         _HandleComplete(ec, pContext);
     }
     if (pairedClosing != 0)

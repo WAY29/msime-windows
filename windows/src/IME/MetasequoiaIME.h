@@ -293,7 +293,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     HRESULT _HandleCompleteCommitFirst(TfEditCookie ec, _In_ ITfContext *pContext, bool requireSuccessfulEnd = false);
     HRESULT _HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext);
     HRESULT _HandleEscapeCancel(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId);
-    HRESULT _CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
+    HRESULT _CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text,
+                                 _Out_opt_ bool *completedHere = nullptr);
     // 多行候选（多行快捷短语）不借组合提交：先结束组合，再按行写进文档。
     HRESULT _CommitMultilineCandidate(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
     HRESULT _WriteTextAtSelection(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
