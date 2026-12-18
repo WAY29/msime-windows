@@ -1498,6 +1498,20 @@ HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *
         return hr;
     }
 
+    if (Global::GameCandidateAnchor && _pComposition && _compositionFocusWindow && !text.empty())
+    {
+        const uint64_t originalEpoch = _CaptureCompositionEpoch();
+        const HRESULT hr = _CommitGameCandidate(ec, pContext, text);
+        DebugTsfIssue47(L"game-candidate-result", requestId, 0, 0, 0, 0, -1, _pComposition != nullptr, 0, hr,
+                        _CaptureCompositionEpoch());
+        // A failure reset here would cancel a new composition created by the host.
+        if (_pComposition && !_IsCompositionEpochCurrent(originalEpoch))
+            return S_OK;
+        if (completedHere)
+            *completedHere = hr == S_OK && !_pComposition;
+        return hr;
+    }
+
     CStringRange candidate;
     candidate.Set(text.c_str(), text.length());
     const uint64_t epoch = _CaptureCompositionEpoch();
@@ -1512,6 +1526,80 @@ HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *
     hr = _HandleCompleteCommitFirst(ec, pContext);
     if (completedHere)
         *completedHere = hr == S_OK && !_pComposition;
+    return hr;
+}
+
+// With an overlay the game and the chat can observe the same composition end. End
+// the preedit empty and insert once at its original position under the same lock.
+HRESULT CMetasequoiaIME::_CommitGameCandidate(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text)
+{
+    const HWND window = _compositionFocusWindow;
+    const uint64_t token = _CaptureFocusSessionToken();
+    const uint64_t epoch = _CaptureCompositionEpoch();
+    ITfRange *target = nullptr;
+    const HRESULT rangeHr = _pComposition->GetRange(&target);
+    if (rangeHr != S_OK || !target)
+    {
+        if (target)
+            target->Release();
+        return FAILED(rangeHr) ? rangeHr : E_FAIL;
+    }
+
+    const auto insert = [&]() -> HRESULT {
+        if (!_IsKeyEditTargetCurrent(token, pContext, 0) || ::GetFocus() != window ||
+            !_IsCompositionEpochCurrent(epoch))
+            return S_FALSE;
+        HRESULT hr = SafeRangeSetText(target, ec, 0, L"", 0);
+        if (hr != S_OK)
+            return hr;
+        // Some hosts end empty compositions during SetText. Never end their replacement.
+        if (_IsCompositionEpochCurrent(epoch))
+        {
+            hr = _HandleCompleteCommitFirst(ec, pContext, true);
+            if (hr != S_OK)
+                return hr;
+        }
+        const uint64_t ended = epoch == UINT64_MAX ? 1 : epoch + 1;
+        const auto stillHere = [&] {
+            return _IsKeyEditTargetCurrent(token, pContext, 0) && ::GetFocus() == window && !_pComposition &&
+                   _IsCompositionEpochCurrent(ended);
+        };
+        if (!stillHere())
+            return S_FALSE;
+        TF_SELECTION selection{};
+        ULONG fetched = 0;
+        hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
+        if (hr != S_OK || fetched != 1 || !selection.range)
+        {
+            if (selection.range)
+                selection.range->Release();
+            return FAILED(hr) ? hr : S_FALSE;
+        }
+        BOOL empty = FALSE;
+        const bool samePoint =
+            target->IsEmpty(ec, &empty) == S_OK && empty && _IsRangeCovered(ec, selection.range, target);
+        selection.range->Release();
+        if (!samePoint || !stillHere())
+            return S_FALSE;
+
+        hr = SafeRangeSetText(target, ec, 0, text.data(), static_cast<LONG>(text.size()));
+        if (hr == S_OK)
+        {
+            MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), text.size()));
+            if (target->Collapse(ec, TF_ANCHOR_END) == S_OK && stillHere())
+            {
+                selection = {};
+                selection.range = target;
+                selection.style.ase = TF_AE_NONE;
+                pContext->SetSelection(ec, 1, &selection);
+            }
+            if (!stillHere())
+                return S_FALSE;
+        }
+        return hr;
+    };
+    const HRESULT hr = insert();
+    target->Release();
     return hr;
 }
 

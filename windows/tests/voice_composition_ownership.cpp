@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 
 struct TestRange
@@ -13,6 +14,11 @@ struct TestRange
     std::function<void()> duringWrite;
     int writes = 0;
     HRESULT writeResult = S_OK;
+    HRESULT IsEmpty(TfEditCookie, BOOL *empty)
+    {
+        *empty = text.empty();
+        return S_OK;
+    }
     HRESULT Collapse(TfEditCookie, TfAnchor)
     {
         return S_OK;
@@ -37,10 +43,11 @@ struct TestSelection
 struct TestContext
 {
     TestRange range;
+    TestRange *otherSelection = nullptr;
     int selections = 0;
     HRESULT GetSelection(TfEditCookie, ULONG, ULONG, TestSelection *selection, ULONG *fetched)
     {
-        selection->range = &range;
+        selection->range = otherSelection ? otherSelection : &range;
         *fetched = 1;
         return S_OK;
     }
@@ -93,6 +100,16 @@ namespace GlobalIme
 {
 std::wstring word_for_creating_word, pending_create_word_preedit;
 }
+namespace Global
+{
+std::optional<int> GameCandidateAnchor;
+}
+static HWND testFocus = reinterpret_cast<HWND>(1);
+#define GetFocus() GetTestFocus()
+HWND GetTestFocus()
+{
+    return testFocus;
+}
 namespace MsimeStats
 {
 int ClassifyText(const wchar_t *, size_t)
@@ -139,6 +156,22 @@ class CMetasequoiaIME
     int cancels = 0;
     int commits = 0;
     int multilineCommits = 0;
+    HRESULT endResult = S_OK;
+    HWND _compositionFocusWindow = testFocus;
+    uint64_t focusToken = 1;
+    std::function<void()> onEnd;
+    uint64_t _CaptureFocusSessionToken() const
+    {
+        return focusToken;
+    }
+    bool _IsKeyEditTargetCurrent(uint64_t token, TestContext *, uint64_t) const
+    {
+        return token == focusToken;
+    }
+    bool _IsRangeCovered(TfEditCookie, TestRange *selection, TestRange *target)
+    {
+        return selection == target;
+    }
     uint64_t epoch = 1;
     uint64_t _CaptureCompositionEpoch() const
     {
@@ -149,6 +182,7 @@ class CMetasequoiaIME
         return epoch == expected;
     }
     uint64_t _lastCandidateRequestId = 0;
+    HRESULT _CommitGameCandidate(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &, bool * = nullptr, uint64_t = 0);
     HRESULT _CommitMultilineCandidate(TfEditCookie, TestContext *, const std::wstring &)
     {
@@ -190,10 +224,15 @@ class CMetasequoiaIME
         _pComposition = nullptr;
         return S_OK;
     }
-    HRESULT _HandleCompleteCommitFirst(TfEditCookie, TestContext *)
+    HRESULT _HandleCompleteCommitFirst(TfEditCookie, TestContext *, bool = false)
     {
+        if (endResult != S_OK)
+            return endResult;
         ++commits;
         _pComposition = nullptr;
+        ++epoch;
+        if (onEnd)
+            onEnd();
         return S_OK;
     }
 };
@@ -207,6 +246,90 @@ int main()
         std::cout << (ok ? "PASS " : "FAIL ") << label << '\n';
         failures += !ok;
     };
+    // An overlay can forward both the game's non-empty composition end and the
+    // corresponding insertion. Check the two events independently of request ids.
+    for (const bool independent : {false, true})
+    {
+        if (independent)
+            Global::GameCandidateAnchor = 1;
+        CMetasequoiaIME ime;
+        TestContext target;
+        int bodyWrites = 0, nonemptyEnds = 0;
+        target.range.duringWrite = [&] { bodyWrites += !target.range.text.empty(); };
+        ime.onEnd = [&] { nonemptyEnds += !target.range.text.empty(); };
+        for (uint64_t request : {61u, 62u})
+        {
+            ime._StartComposition(&target);
+            target.range.text = L"nihao";
+            check(ime._CommitCandidateText(0, &target, L"你好", nullptr, request) == S_OK &&
+                      target.range.text == L"你好" && !ime._pComposition,
+                  "one selection produces one completed word");
+        }
+        check(bodyWrites == 2 && nonemptyEnds == (independent ? 0 : 2),
+              "independent game UI never submits the body through composition end");
+    }
+    for (int change = 0; change < 4; ++change)
+    {
+        CMetasequoiaIME ime;
+        TestContext target, next;
+        ime._StartComposition(&target);
+        target.range.text = L"nihao";
+        next.range.text = L"untouched";
+        ime.onEnd = [&] {
+            if (change == 0)
+                ++ime.focusToken;
+            if (change == 1)
+                testFocus = reinterpret_cast<HWND>(2);
+            if (change == 2)
+                target.otherSelection = &next.range;
+            if (change == 3)
+                ime._StartComposition(&next);
+        };
+        bool completed = true;
+        const HRESULT hr = ime._CommitCandidateText(0, &target, L"你好", &completed, 71);
+        check(!completed && target.range.text.empty() && next.range.text == L"untouched" && next.range.writes == 0,
+              "a changed target between clearing and inserting receives no candidate");
+        if (change == 3)
+            check(hr == S_OK && ime._pComposition && ime._pComposition->range == &next.range,
+                  "a replacement composition survives without scheduling a failure reset");
+        testFocus = reinterpret_cast<HWND>(1);
+    }
+    for (int failure = 0; failure < 4; ++failure)
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        ime._StartComposition(&target);
+        target.range.text = L"nihao";
+        int bodyWrites = 0;
+        if (failure == 1)
+            ime.endResult = E_FAIL;
+        target.range.duringWrite = [&] {
+            if (target.range.text.empty())
+            {
+                if (failure == 0)
+                {
+                    target.range.text = L"nihao";
+                    target.range.writeResult = E_FAIL;
+                }
+                if (failure == 2)
+                {
+                    ime._pComposition = nullptr;
+                    ++ime.epoch;
+                }
+                return;
+            }
+            ++bodyWrites;
+            if (failure == 3)
+                target.range.writeResult = E_FAIL;
+        };
+        bool completed = false;
+        const HRESULT hr = ime._CommitCandidateText(0, &target, L"你好", &completed, 81);
+        ime._CommitCandidateText(0, &target, L"你好", nullptr, 81);
+        check(bodyWrites == (failure >= 2 ? 1 : 0) && completed == (failure == 2) && (hr == S_OK) == (failure == 2) &&
+                  ime.commits == (failure == 3 ? 1 : 0),
+              "failed clear/end abort, host termination is respected, and an ambiguous insert never retries");
+    }
+    Global::GameCandidateAnchor.reset();
     for (const HRESULT result : {S_OK, E_FAIL})
     {
         for (const bool restart : {false, true})

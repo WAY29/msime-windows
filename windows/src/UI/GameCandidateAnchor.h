@@ -9,7 +9,7 @@
 namespace CandidateUiLessPolicy
 {
 // A game overlay can share its host's TSF text store. GetTextExt then describes the field behind the overlay.
-inline std::optional<Point> ResolveGameAnchor()
+inline std::optional<GamePlacement> ResolveGameAnchor()
 {
     const HWND foreground = GetForegroundWindow();
     DWORD pid = 0;
@@ -34,6 +34,9 @@ inline std::optional<Point> ResolveGameAnchor()
         return std::nullopt;
 
     const Bounds bounds{start.x, start.y, end.x + 1, end.y + 1};
+    const UINT dpi = GetDpiForWindow(foreground);
+    if (!dpi)
+        return std::nullopt;
     std::optional<Point> caret, mouse, messagePoint;
     GUITHREADINFO info{sizeof(info)};
     if (!GetGUIThreadInfo(thread, &info))
@@ -64,6 +67,17 @@ inline std::optional<Point> ResolveGameAnchor()
         }
     }
 
+    CURSORINFO cursor{sizeof(cursor)};
+    const auto pointer = messagePoint ? messagePoint : mouse;
+    const bool pointing = GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && pointer &&
+                          bounds.Contains(*pointer) && (pointer->x != start.x || pointer->y != start.y);
+    const int lineHeight = MulDiv(24, dpi, 96);
+    auto sameLine = [&](Point p) {
+        return !pointing || (pointer->y >= p.y - lineHeight && pointer->y <= p.y + lineHeight);
+    };
+    if (caret && !sameLine(*caret))
+        caret.reset();
+
     // Only read our own focused IMM context. No IME messages are synthesized.
     const HWND focus = GetFocus();
     if (!caret && focus && focus == info.hwndFocus && GetAncestor(focus, GA_ROOT) == foreground)
@@ -71,22 +85,47 @@ inline std::optional<Point> ResolveGameAnchor()
         if (const HIMC context = ImmGetContext(focus))
         {
             CANDIDATEFORM form{};
-            const bool positioned = ImmGetCandidateWindow(context, 0, &form) && form.dwStyle == CFS_EXCLUDE;
+            COMPOSITIONFORM composition{};
+            const bool gotForm = ImmGetCandidateWindow(context, 0, &form) != FALSE;
+            const bool gotComposition = ImmGetCompositionWindow(context, &composition) != FALSE;
             ImmReleaseContext(focus, context);
-            POINT first{form.rcArea.left, form.rcArea.top}, last{form.rcArea.right - 1, form.rcArea.bottom - 1};
-            if (positioned && !IsRectEmpty(&form.rcArea) && toScreen(focus, first) && toScreen(focus, last) &&
-                toScreen(focus, form.ptCurrentPos))
+            auto useLine = [&](RECT area, POINT pos) {
+                if (IsRectEmpty(&area))
+                    return;
+                POINT first{area.left, area.top}, last{area.right - 1, area.bottom - 1};
+                if (toScreen(focus, first) && toScreen(focus, last) && toScreen(focus, pos))
+                    caret = InputAreaAnchor(bounds, {first.x, first.y, last.x + 1, last.y + 1}, {pos.x, pos.y},
+                                            pointing ? pointer : std::nullopt);
+            };
+            auto usePoint = [&](POINT pos, int gap) {
+                if (!toScreen(focus, pos) || (pos.x == start.x && pos.y == start.y) || !bounds.Contains({pos.x, pos.y}))
+                    return;
+                const Point bottom{pos.x, pos.y + gap};
+                if (bounds.Contains(bottom) && sameLine(bottom))
+                    caret = bottom;
+            };
+            if (gotForm && form.dwStyle == CFS_EXCLUDE)
+                useLine(form.rcArea, form.ptCurrentPos);
+            else if (gotForm && form.dwStyle == CFS_CANDIDATEPOS)
+                usePoint(form.ptCurrentPos, 0);
+            if (!caret && gotComposition && composition.dwStyle == CFS_RECT)
             {
-                caret =
-                    InputAreaAnchor(bounds, {first.x, first.y, last.x + 1, last.y + 1},
-                                    {form.ptCurrentPos.x, form.ptCurrentPos.y}, messagePoint ? messagePoint : mouse);
+                const auto &area = composition.rcArea;
+                const POINT pos =
+                    PtInRect(&area, composition.ptCurrentPos) ? composition.ptCurrentPos : POINT{area.left, area.top};
+                useLine(area, pos);
             }
+            if (!caret && gotComposition &&
+                (composition.dwStyle == CFS_POINT || composition.dwStyle == CFS_FORCE_POSITION))
+                usePoint(composition.ptCurrentPos, lineHeight);
         }
     }
 
-    const UINT dpi = GetDpiForWindow(foreground);
-    if (!dpi || GetForegroundWindow() != foreground || GetFocus() != focus)
+    if (GetForegroundWindow() != foreground || GetFocus() != focus)
         return std::nullopt;
-    return GameAnchor(bounds, caret, mouse, static_cast<int>(dpi), messagePoint);
+    const auto anchor = GameAnchor(bounds, caret, mouse, static_cast<int>(dpi), messagePoint);
+    if (!anchor)
+        return std::nullopt;
+    return GamePlacement{bounds, *anchor, !caret && !pointing};
 }
 } // namespace CandidateUiLessPolicy

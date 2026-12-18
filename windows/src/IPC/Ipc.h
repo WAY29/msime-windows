@@ -246,7 +246,11 @@ inline thread_local std::wstring PinyinString = L"";
 inline thread_local bool HostUiLessMode = false;
 inline thread_local bool CandidateUiLessMode = false;
 inline thread_local bool GameCompatMode = false;
-inline thread_local std::optional<CandidateUiLessPolicy::Point> GameCandidateAnchor;
+inline thread_local std::optional<CandidateUiLessPolicy::GamePlacement> GameCandidateAnchor;
+inline CandidateUiLessPolicy::Point CandidateAnchor()
+{
+    return GameCandidateAnchor ? GameCandidateAnchor->point : CandidateUiLessPolicy::Point{Point[0], Point[1]};
+}
 inline bool IsUiLessMode()
 {
     return CandidateUiLessPolicy::UseHostPage(HostUiLessMode, CandidateUiLessMode, GameCompatMode,

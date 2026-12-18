@@ -125,5 +125,20 @@ int main()
     const auto secondMonitor = InputAreaAnchor(client, {-3500, 100, -3000, 164}, {-3250, 100}, std::nullopt);
     if (!secondMonitor || secondMonitor->x != -3250 || secondMonitor->y != 164)
         return 26;
+    // A game may report no text position until the first inline preedit is laid out.
+    GamePlacement pending{primary, {1920, 1620}, true};
+    if (pending.AcceptLayout({0, 24}, 24) || pending.AcceptLayout({0, -100000}, 24) ||
+        pending.AcceptLayout({3900, 390}, 24) || pending.AcceptLayout({450, 420}, 0))
+        return 27;
+    if (!pending.AcceptLayout({450, 420}, 40) || pending.AcceptLayout({940, 640}, 40) || pending.point.x != 450 ||
+        pending.point.y != 420)
+        return 28;
+    // A late notification from the underlying game must not displace the overlay pointer.
+    GamePlacement overlay{primary, {850, 162}, false};
+    if (overlay.AcceptLayout({1300, 1500}, 32) || overlay.point.x != 850 || overlay.point.y != 162)
+        return 29;
+    const auto inLine = InputAreaAnchor(primary, line, {410, 135}, std::nullopt);
+    if (!inLine || inLine->x != 410 || inLine->y != 164)
+        return 30;
     return 0;
 }

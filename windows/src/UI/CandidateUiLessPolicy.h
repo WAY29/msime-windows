@@ -33,13 +33,33 @@ struct Bounds
     }
 };
 
-// SDL reports the line to avoid, not the bottom of the caret. A form describing the
-// game behind an overlay is stale when the user is pointing at a different field.
+struct GamePlacement
+{
+    Bounds client;
+    Point point;
+    bool awaitingLayout;
+
+    // A game can publish the text extent only after it sees the first preedit.
+    // Accept its first real line, but never replace a pointer chosen for an overlay.
+    bool AcceptLayout(Point anchor, int height)
+    {
+        if (!awaitingLayout || height <= 0 || !client.Contains(anchor) || anchor.y - client.top < height ||
+            (anchor.x == client.left && anchor.y - client.top == height))
+            return false;
+        point = anchor;
+        awaitingLayout = false;
+        return true;
+    }
+};
+
+// SDL reports the line to avoid, not the bottom of the caret. A visible pointer in
+// another field can belong to an overlay. Hidden game pointers have no such meaning.
 inline std::optional<Point> InputAreaAnchor(Bounds client, Bounds line, Point cursor, std::optional<Point> mouse)
 {
     if (line.left >= line.right || line.top >= line.bottom || line.left < client.left || line.right > client.right ||
-        line.top < client.top || line.bottom >= client.bottom || cursor.y != line.top || cursor.x < line.left ||
-        cursor.x > line.right || cursor.x >= client.right || (cursor.x == client.left && cursor.y == client.top))
+        line.top < client.top || line.bottom >= client.bottom || cursor.y < line.top || cursor.y >= line.bottom ||
+        cursor.x < line.left || cursor.x > line.right || cursor.x >= client.right ||
+        (cursor.x == client.left && cursor.y == client.top))
         return std::nullopt;
     if (mouse && client.Contains(*mouse) && (mouse->x != client.left || mouse->y != client.top) &&
         !line.Contains(*mouse))

@@ -4,6 +4,7 @@
 #include "MetasequoiaIME.h"
 #include "CandidateListUIPresenter.h"
 #include "CandidateUiLessPolicy.h"
+#include "GameCandidateAnchor.h"
 #include "CompositionProcessorEngine.h"
 #include "MetasequoiaIMEBaseStructure.h"
 #include "define.h"
@@ -34,7 +35,8 @@ const int MOVETO_BOTTOM = -1;
 //
 // 候选上屏的唯一入口：空格、数字键、鼠标点选都经 CKeyStateCandidate 的
 // HandleKeyFinalizeCandidatelist / HandleKeyConvert 走到这里。文本按下面的顺序落盘：
-//   组合存在     → _InsertTextToComposition（整段写进预编辑，_HandleCompleteCommitFirst 结束组合）
+//   游戏独立候选 → _CommitGameCandidate（结束空组合后在原位置写一次）
+//   普通组合     → _InsertTextToComposition（整段写进预编辑，_HandleCompleteCommitFirst 结束组合）
 //   组合不存在   → _AddCharAndFinalize（直接写入选区）
 //   含换行的候选 → _CommitMultilineCandidate（清空并结束组合后逐行写文档）
 //
@@ -761,14 +763,14 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
     pContextDocument;
     wndWidth;
 
-    HRESULT hr = E_FAIL;
-
     // A failed previous start may have left the one-shot request armed.
     _requestUiLessPageOnStart = FALSE;
 
-    if (FAILED(_StartLayout(pContextDocument, ec, pRangeComposition)))
+    const HRESULT layoutHr = _StartLayout(pContextDocument, ec, pRangeComposition);
+    if (FAILED(layoutHr))
     {
-        goto Exit;
+        _EndCandidateList();
+        return layoutHr;
     }
 
     // Begin/End belong to this presenter even when the Server owns the window. The game
@@ -776,10 +778,23 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
     _notifyGameOnly = Global::GameCandidateAnchor.has_value();
     BeginUIElement();
     _candidateWindowVisible = FALSE;
+    // The first key picks the renderer before the host receives its preedit. An
+    // IMM host can publish the input line during that first edit, without a TSF layout event.
     if (_notifyGameOnly)
-        return S_OK;
+    {
+        if (!Global::GameCandidateAnchor || !Global::GameCandidateAnchor->awaitingLayout)
+            return S_OK;
+        const auto placed = CandidateUiLessPolicy::ResolveGameAnchor();
+        if (_asyncCleanupPending || _pTextService->_pCandidateListUIPresenter != this)
+            return S_OK;
+        if (placed && !placed->awaitingLayout)
+        {
+            Global::GameCandidateAnchor = placed;
+            return S_OK;
+        }
+    }
 
-    RECT rcTextExt;
+    RECT rcTextExt{};
     POINT anchor;
     if (SUCCEEDED(_GetTextExt(&rcTextExt, &anchor)))
     {
@@ -803,14 +818,7 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
         }
     }
 
-    hr = S_OK;
-
-Exit:
-    if (FAILED(hr))
-    {
-        _EndCandidateList();
-    }
-    return hr;
+    return S_OK;
 }
 
 //+---------------------------------------------------------------------------
@@ -1059,8 +1067,17 @@ void CCandidateListUIPresenter::_MoveWindowToTextExt()
 
 VOID CCandidateListUIPresenter::_LayoutChangeNotification(_In_ RECT *lpRect)
 {
-    lpRect;
-    if (_asyncCleanupPending || !_candidateUiSessionActive)
+    if (_asyncCleanupPending)
+        return;
+    if (_notifyGameOnly)
+    {
+        if (!_pTextService || _pTextService->_pCandidateListUIPresenter != this || !Global::GameCandidateAnchor ||
+            !lpRect || Global::Point[1] == Global::INVALID_Y ||
+            !Global::GameCandidateAnchor->AcceptLayout({Global::Point[0], Global::Point[1]},
+                                                       lpRect->bottom - lpRect->top))
+            return;
+    }
+    if (!_candidateUiSessionActive)
     {
         // In UWP, layout updates can still arrive after candidate UI teardown; ignore them so the window stays hidden.
         return;
@@ -1373,8 +1390,7 @@ void CCandidateListUIPresenter::WriteCandidateUiPayload(_In_ UINT writeFlag)
     std::wstring pinyinString(keyStringBuffer.Get(), keyStringBuffer.GetLength());
     Global::PinyinLength = static_cast<int>(pinyinString.length());
 
-    const auto anchor =
-        Global::GameCandidateAnchor.value_or(CandidateUiLessPolicy::Point{Global::Point[0], Global::Point[1]});
+    const auto anchor = Global::CandidateAnchor();
     const int point[2] = {anchor.x, anchor.y};
 
     WriteDataToSharedMemory(   //
@@ -1411,12 +1427,13 @@ void CCandidateListUIPresenter::UpdateCandidateUiSession()
 
 void CCandidateListUIPresenter::MoveCandidateUiSession()
 {
-    if (_asyncCleanupPending || !_candidateUiSessionActive || !_isShowMode || Global::GameCandidateAnchor)
+    if (_asyncCleanupPending || !_candidateUiSessionActive || !_isShowMode)
     {
         // UILess hosts draw candidates themselves; never chase an IME HWND.
         return;
     }
-    if (_hasSentCaretPoint && _sentCaretPoint[0] == Global::Point[0] && _sentCaretPoint[1] == Global::Point[1])
+    const auto anchor = Global::CandidateAnchor();
+    if (_hasSentCaretPoint && _sentCaretPoint[0] == anchor.x && _sentCaretPoint[1] == anchor.y)
     {
         // Server already holds this caret; a Move would only be coalesced there.
         return;
@@ -1429,8 +1446,9 @@ void CCandidateListUIPresenter::_RecordSentCaretPoint(bool sent)
 {
     // A frame that did not reach Server must not suppress the next attempt.
     _hasSentCaretPoint = sent;
-    _sentCaretPoint[0] = Global::Point[0];
-    _sentCaretPoint[1] = Global::Point[1];
+    const auto anchor = Global::CandidateAnchor();
+    _sentCaretPoint[0] = anchor.x;
+    _sentCaretPoint[1] = anchor.y;
 }
 
 void CCandidateListUIPresenter::_ReplaceCandidateListFromPage(_In_ const std::wstring &page)
