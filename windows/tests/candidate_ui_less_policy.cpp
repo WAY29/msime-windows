@@ -140,5 +140,41 @@ int main()
     const auto inLine = InputAreaAnchor(primary, line, {410, 135}, std::nullopt);
     if (!inLine || inLine->x != 410 || inLine->y != 164)
         return 30;
+    // A collapsed insertion point is a valid text area, including on a monitor left of the primary.
+    const auto collapsed = InputAreaAnchor(client, {-3250, 100, -3250, 164}, {-3250, 100}, std::nullopt);
+    if (!collapsed || collapsed->x != -3250 || collapsed->y != 164 ||
+        InputAreaAnchor(primary, {0, 0, 0, 24}, origin, std::nullopt))
+        return 31;
+    for (const int dpi : {96, 120, 144, 192})
+    {
+        const int width = 1920 * dpi / 96, height = 1080 * dpi / 96;
+        const Bounds screen{-width, 0, 0, height};
+        const auto input = SdlInputAnchor(screen, {1920, 1080}, {320, 80}, {1200, 40}, 144);
+        if (!input || input->x != -width + 464 * dpi / 96 || input->y != 120 * dpi / 96)
+            return 32;
+        const auto narrow = SdlInputAnchor(screen, {1920, 1080}, {464, 80}, {0, 40}, 0);
+        if (!narrow || narrow->x != input->x || narrow->y != input->y)
+            return 33;
+    }
+    const Point size{1920, 1080};
+    if (SdlInputAnchor(primary, size, origin, {1, 24}, 0) || SdlInputAnchor(primary, size, {30, 70}, {14, 20}, 15) ||
+        SdlInputAnchor(primary, size, {50, 70}, {7, 0}, 0) || SdlInputAnchor(primary, size, {1900, 70}, {50, 30}, 10) ||
+        SdlInputAnchor(primary, size, {30, 1070}, {100, 10}, 20) ||
+        SdlInputAnchor(primary, origin, {30, 70}, {100, 30}, 10))
+        return 34;
+    // A visible pointer parked away from the chat does not invalidate a live SDL caret.
+    const Point parked{1400, 900};
+    if (OverlayPointer(primary, parked, parked, parked, 48) ||
+        OverlayPointer(primary, parked, Point{1410, 900}, parked, 48) ||
+        OverlayPointer(primary, parked, origin, Point{-40, 40}, 48))
+        return 35;
+    // When the overlay consumes pointer movement the game retains an older mouse position.
+    const Point chat{180, 110};
+    for (const auto physical : {parked, chat, origin})
+    {
+        const auto p = OverlayPointer(primary, parked, physical, chat, 48);
+        if (!p || p->x != chat.x || p->y != chat.y)
+            return 36;
+    }
     return 0;
 }

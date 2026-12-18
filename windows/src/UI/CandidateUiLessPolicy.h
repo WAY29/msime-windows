@@ -56,7 +56,7 @@ struct GamePlacement
 // another field can belong to an overlay. Hidden game pointers have no such meaning.
 inline std::optional<Point> InputAreaAnchor(Bounds client, Bounds line, Point cursor, std::optional<Point> mouse)
 {
-    if (line.left >= line.right || line.top >= line.bottom || line.left < client.left || line.right > client.right ||
+    if (line.left > line.right || line.top >= line.bottom || line.left < client.left || line.right > client.right ||
         line.top < client.top || line.bottom >= client.bottom || cursor.y < line.top || cursor.y >= line.bottom ||
         cursor.x < line.left || cursor.x > line.right || cursor.x >= client.right ||
         (cursor.x == client.left && cursor.y == client.top))
@@ -65,6 +65,42 @@ inline std::optional<Point> InputAreaAnchor(Bounds client, Bounds line, Point cu
         !line.Contains(*mouse))
         return std::nullopt;
     return Point{cursor.x, line.bottom};
+}
+
+// SDL window units can differ from physical pixels, especially on a scaled monitor.
+inline std::optional<Point> SdlScreenPoint(Bounds client, Point size, Point p)
+{
+    if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y)
+        return std::nullopt;
+    const auto scale = [](int value, int units, int pixels) {
+        return static_cast<int>((static_cast<long long>(value) * pixels + units / 2) / units);
+    };
+    const Point screen{client.left + scale(p.x, size.x, client.right - client.left),
+                       client.top + scale(p.y, size.y, client.bottom - client.top)};
+    return client.Contains(screen) ? std::optional<Point>(screen) : std::nullopt;
+}
+
+inline std::optional<Point> SdlInputAnchor(Bounds client, Point size, Point start, Point extent, int offset)
+{
+    if (start.x < 0 || start.y < 0 || start.x >= size.x || start.y >= size.y || (start.x == 0 && start.y == 0) ||
+        offset < 0 || offset > extent.x || extent.x > size.x - start.x || extent.y <= 0 || extent.y >= size.y - start.y)
+        return std::nullopt;
+    return SdlScreenPoint(client, size, {start.x + offset, start.y + extent.y});
+}
+
+// SDL caches motion delivered to the game. An overlay can consume that motion while
+// Windows still reports the position of the pointer over the overlay's input box.
+inline std::optional<Point> OverlayPointer(Bounds client, Point game, std::optional<Point> physical,
+                                           std::optional<Point> message, int tolerance)
+{
+    const auto separate = [&](std::optional<Point> p) {
+        return p && client.Contains(*p) && (p->x != client.left || p->y != client.top) &&
+               (p->x < game.x - tolerance || p->x > game.x + tolerance || p->y < game.y - tolerance ||
+                p->y > game.y + tolerance);
+    };
+    if (separate(message))
+        return message;
+    return separate(physical) ? physical : std::nullopt;
 }
 
 inline std::optional<Point> GameAnchor(Bounds client, std::optional<Point> caret, std::optional<Point> mouse, int dpi,

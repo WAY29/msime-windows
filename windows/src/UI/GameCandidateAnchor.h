@@ -17,6 +17,49 @@ inline bool IsGameTextWindow(HWND window)
     return GetClassNameW(window, name, ARRAYSIZE(name)) && wcscmp(name, L"SDL_app") == 0;
 }
 
+// Resolve only the host's already loaded SDL3 API, on its main thread. Other games
+// and hosts without a published text area retain the Windows caret/IMM fallback.
+inline void ReadSdlPlacement(HWND focus, Bounds bounds, std::optional<Point> &input, std::optional<Point> &mouse)
+{
+    const HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+    if (!sdl || !IsGameTextWindow(focus))
+        return;
+    struct SdlRect
+    {
+        int x, y, w, h;
+    };
+    const auto isMain = reinterpret_cast<bool(__cdecl *)()>(GetProcAddress(sdl, "SDL_IsMainThread"));
+    const auto keyboard = reinterpret_cast<void *(__cdecl *)()>(GetProcAddress(sdl, "SDL_GetKeyboardFocus"));
+    const auto properties = reinterpret_cast<UINT(__cdecl *)(void *)>(GetProcAddress(sdl, "SDL_GetWindowProperties"));
+    const auto pointer =
+        reinterpret_cast<void *(__cdecl *)(UINT, const char *, void *)>(GetProcAddress(sdl, "SDL_GetPointerProperty"));
+    const auto active = reinterpret_cast<bool(__cdecl *)(void *)>(GetProcAddress(sdl, "SDL_TextInputActive"));
+    const auto windowSize =
+        reinterpret_cast<bool(__cdecl *)(void *, int *, int *)>(GetProcAddress(sdl, "SDL_GetWindowSize"));
+    const auto area =
+        reinterpret_cast<bool(__cdecl *)(void *, SdlRect *, int *)>(GetProcAddress(sdl, "SDL_GetTextInputArea"));
+    const auto mouseState =
+        reinterpret_cast<UINT(__cdecl *)(float *, float *)>(GetProcAddress(sdl, "SDL_GetMouseState"));
+    if (!isMain || !keyboard || !properties || !pointer || !active || !windowSize || !area || !isMain())
+        return;
+    void *window = keyboard();
+    Point size{};
+    if (!window || pointer(properties(window), "SDL.window.win32.hwnd", nullptr) != focus ||
+        !windowSize(window, &size.x, &size.y) || size.x <= 0 || size.y <= 0)
+        return;
+    SdlRect rect{};
+    int cursor = 0;
+    if (active(window) && area(window, &rect, &cursor))
+        input = SdlInputAnchor(bounds, size, {rect.x, rect.y}, {rect.w, rect.h}, cursor);
+    if (mouseState)
+    {
+        float x = 0, y = 0;
+        mouseState(&x, &y);
+        if (x >= 0 && x < size.x && y >= 0 && y < size.y && (x > 0 || y > 0))
+            mouse = SdlScreenPoint(bounds, size, {static_cast<int>(x), static_cast<int>(y)});
+    }
+}
+
 // A game overlay can share its host's TSF text store. GetTextExt then describes the field behind the overlay.
 inline std::optional<GamePlacement> ResolveGameAnchor()
 {
@@ -60,27 +103,33 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
             caret = Point{bottom.x, bottom.y};
     }
 
-    // Games often draw their own pointer. CURSOR_SHOWING only describes the system cursor.
-    // GameAnchor still requires a physical position inside the current foreground client.
+    const HWND focus = GetFocus();
+    std::optional<Point> sdlInput, sdlMouse;
+    if (focus && focus == info.hwndFocus)
+        ReadSdlPlacement(focus, bounds, sdlInput, sdlMouse);
+
     POINT position{};
     if (GetPhysicalCursorPos(&position))
-    {
         mouse = Point{position.x, position.y};
-        if (position.x == start.x && position.y == start.y)
-        {
-            const DWORD packed = GetMessagePos();
-            const POINTS snapshot = MAKEPOINTS(packed);
-            POINT point{snapshot.x, snapshot.y};
-            if (LogicalToPhysicalPointForPerMonitorDPI(foreground, &point))
-                messagePoint = Point{point.x, point.y};
-        }
-    }
+    const DWORD packed = GetMessagePos();
+    const POINTS snapshot = MAKEPOINTS(packed);
+    POINT point{snapshot.x, snapshot.y};
+    if (LogicalToPhysicalPointForPerMonitorDPI(foreground, &point))
+        messagePoint = Point{point.x, point.y};
 
     CURSORINFO cursor{sizeof(cursor)};
-    const auto pointer = messagePoint ? messagePoint : mouse;
-    const bool pointing = GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && pointer &&
-                          bounds.Contains(*pointer) && (pointer->x != start.x || pointer->y != start.y);
     const int lineHeight = MulDiv(24, dpi, 96);
+    const auto overlay = sdlMouse ? OverlayPointer(bounds, *sdlMouse, mouse, messagePoint, lineHeight) : std::nullopt;
+    if (overlay)
+    {
+        mouse = overlay;
+        caret.reset();
+    }
+    else if (sdlInput)
+        caret = sdlInput;
+    const auto pointer = mouse && (mouse->x != start.x || mouse->y != start.y) ? mouse : messagePoint;
+    const bool pointing = (overlay || (!sdlInput && GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING))) &&
+                          pointer && bounds.Contains(*pointer) && (pointer->x != start.x || pointer->y != start.y);
     auto sameLine = [&](Point p) {
         return !pointing || (pointer->y >= p.y - lineHeight && pointer->y <= p.y + lineHeight);
     };
@@ -88,8 +137,7 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
         caret.reset();
 
     // Only read our own focused IMM context. No IME messages are synthesized.
-    const HWND focus = GetFocus();
-    if (!caret && focus && focus == info.hwndFocus && GetAncestor(focus, GA_ROOT) == foreground)
+    if (!overlay && !caret && focus && focus == info.hwndFocus && GetAncestor(focus, GA_ROOT) == foreground)
     {
         if (const HIMC context = ImmGetContext(focus))
         {
@@ -99,12 +147,13 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
             const bool gotComposition = ImmGetCompositionWindow(context, &composition) != FALSE;
             ImmReleaseContext(focus, context);
             auto useLine = [&](RECT area, POINT pos) {
-                if (IsRectEmpty(&area))
+                if (area.right < area.left || area.bottom <= area.top)
                     return;
-                POINT first{area.left, area.top}, last{area.right - 1, area.bottom - 1};
+                const bool collapsed = area.left == area.right;
+                POINT first{area.left, area.top}, last{collapsed ? area.left : area.right - 1, area.bottom - 1};
                 if (toScreen(focus, first) && toScreen(focus, last) && toScreen(focus, pos))
-                    caret = InputAreaAnchor(bounds, {first.x, first.y, last.x + 1, last.y + 1}, {pos.x, pos.y},
-                                            pointing ? pointer : std::nullopt);
+                    caret = InputAreaAnchor(bounds, {first.x, first.y, collapsed ? last.x : last.x + 1, last.y + 1},
+                                            {pos.x, pos.y}, pointing ? pointer : std::nullopt);
             };
             auto usePoint = [&](POINT pos, int gap) {
                 if (!toScreen(focus, pos) || (pos.x == start.x && pos.y == start.y) || !bounds.Contains({pos.x, pos.y}))
