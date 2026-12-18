@@ -247,9 +247,6 @@ inline thread_local bool HostUiLessMode = false;
 inline thread_local bool CandidateUiLessMode = false;
 inline thread_local bool GameCompatMode = false;
 inline thread_local std::optional<CandidateUiLessPolicy::Point> GameCandidateAnchor;
-// The host claims to draw candidates but will not (Valve games without the compatibility name), so the
-// UI-less declaration is ignored and the Server's candidate window shows. Decided at ActivateEx.
-inline thread_local bool IgnoreHostUiLess = false;
 inline bool IsUiLessMode()
 {
     return CandidateUiLessPolicy::UseHostPage(HostUiLessMode, CandidateUiLessMode, GameCompatMode,

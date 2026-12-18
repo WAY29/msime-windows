@@ -105,12 +105,6 @@ void LogPipeDisconnect(const wchar_t *pipe_name)
     CAND_DIAG_LOGF(L"pipe disconnected name={}", pipe_name);
 }
 
-void LogPipeEvent(const wchar_t *pipe_name, UINT event_type, UINT keycode, WCHAR wch, UINT modifiers_down)
-{
-    FANY_IPC_LOGF(L"[msime]: [ipc] {} event: type={}, keycode={}, wch={}, modifiers={}", pipe_name, event_type, keycode,
-                  static_cast<unsigned int>(wch), modifiers_down);
-}
-
 void LogClientLifecycle(const wchar_t *phase, uint64_t client_id, UINT event_type)
 {
     FANY_IPC_LOGF(L"[msime]: [ipc] client lifecycle: phase={}, client_id={}, event_type={}", phase, client_id,
@@ -410,6 +404,9 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
     uint64_t clientId = 0;
     uint64_t mainRegistrationId = 0;
     bool helloReceived = false;
+    // A connection can recover on a key or FocusRestored. Neither carries the
+    // activation's UI-less flag in keycode. Keep only this connection's activation.
+    FanyImeNamedpipeData clientActivation{};
     if (!SetPipeWaitMode(clientPipe, false))
     {
         DisconnectNamedPipe(clientPipe);
@@ -488,6 +485,8 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             LogClientLifecycle(L"activated", clientId, pipeData.event_type);
             const PipeClientActivation activation =
                 ActivatePipeClient(clientId, mainRegistrationId, true, pipeData.request_id, true);
+            if (activation.client_id == clientId)
+                clientActivation = pipeData;
             // client_id 0 means the reverse pipes never reported ready inside the
             // 100ms budget, so the whole packet is about to be discarded.
             SendInputModeState(activation);
@@ -552,6 +551,12 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
         PipeClientActivation activation = GetActivePipeClient();
         if (IsImplicitActivationEvent(pipeData.event_type))
         {
+            if (!FanyImeIpc::CanResumeClient(activation.client_id, clientId, IsForegroundInputThreadClient))
+            {
+                CAND_DIAG_LOGF(L"inactive input rejected client={} active={} request={}", clientId,
+                               activation.client_id, pipeData.request_id);
+                continue;
+            }
             activation = ActivatePipeClient(clientId, mainRegistrationId, false);
             // A real key can be the first observable foreground signal after
             // Win+. returns, before the TSF reconnect timer has replayed its
@@ -573,7 +578,7 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             SendFocusSessionReady(activation);
             if (activation.changed)
             {
-                EnqueueTask(TaskType::ClientActivated, pipeData, activation.epoch);
+                EnqueueTask(TaskType::ClientActivated, clientActivation, activation.epoch);
             }
         }
 
@@ -589,7 +594,6 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             continue;
         }
 
-        LogPipeEvent(L"main-pipe", pipeData.event_type, pipeData.keycode, pipeData.wch, pipeData.modifiers_down);
         switch (pipeData.event_type)
         {
         case FanyImePipeEventType::InputStateAction:
@@ -597,8 +601,8 @@ void MainPipeClientThread(HANDLE clientPipe, uint64_t handlerId)
             // 与 worker 侧的 dispatch 探针配对：reader 收到键包即记，两边对照可把丢键
             // 精确到「reader 未收到」还是「worker 未派发」。request_id 是 DLL 侧分配的，
             // 可直接与 [msime][issue47] 的 keydown-sent request 对齐。
-            CAND_DIAG_LOGF(L"main-pipe KeyEvent received request={} keycode=0x{:X} wch=U+{:04X}", pipeData.request_id,
-                           pipeData.keycode, static_cast<unsigned>(pipeData.wch));
+            CAND_DIAG_LOGF(L"main-pipe KeyEvent received request={} client={} epoch={}", pipeData.request_id, clientId,
+                           activation.epoch);
             EnqueueTask(TaskType::ImeKeyEvent, pipeData, activation.epoch);
             break;
         }

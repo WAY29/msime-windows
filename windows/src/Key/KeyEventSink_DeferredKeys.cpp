@@ -1172,6 +1172,11 @@ void CMetasequoiaIME::_DrainOneDeferredKeyDown()
     }
     const uint64_t replayToken = _deferredKeyReplayToken;
     const uint64_t focusToken = _CaptureFocusSessionToken();
+    if (Global::GameCompatMode && !IsNamedpipeThreadFocused())
+    {
+        _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
+        return;
+    }
     if (key.focusGeneration != _deferredKeyFocusGeneration || (key.focusWindow && key.focusWindow != ::GetFocus()))
     {
         // All queued keys belong to the focused top context that captured

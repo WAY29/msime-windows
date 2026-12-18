@@ -53,7 +53,7 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
     {
         if (!prefetchedText.empty())
         {
-            return _CommitCandidateText(ec, pContext, prefetchedText);
+            return _CommitCandidateText(ec, pContext, prefetchedText, nullptr, requestId);
         }
 
         UINT serverMsgType = Global::DataFromServerMsgType::OutofRange;
@@ -105,7 +105,7 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
             }
             GlobalIme::word_for_creating_word = L"";
             GlobalIme::pending_create_word_preedit.clear();
-            return _CommitCandidateText(ec, pContext, commitText);
+            return _CommitCandidateText(ec, pContext, commitText, nullptr, requestId);
         }
         /* 处理造词的逻辑 */
         else if (serverMsgType == Global::DataFromServerMsgType::NeedToCreateWord)
@@ -1316,8 +1316,7 @@ HRESULT CCandidateListUIPresenter::BeginUIElement()
 
     // Game compatibility already chose the renderer for the first key. Keep that choice
     // while registering the UI element, including when the host answers pbShow=FALSE.
-    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(hostShow != FALSE, Global::IgnoreHostUiLess,
-                                                                        _pTextService->_IsUiLessMode() != FALSE,
+    const bool imeDrawsElement = CandidateUiLessPolicy::ImeDrawsElement(hostShow != FALSE, Global::HostUiLessMode,
                                                                         Global::GameCompatMode, _notifyGameOnly);
     _isShowMode = imeDrawsElement ? TRUE : FALSE;
     Global::CandidateUiLessMode = (imeDrawsElement == false);
@@ -1326,9 +1325,9 @@ HRESULT CCandidateListUIPresenter::BeginUIElement()
     QueueTsfHostWindowDiagnostic(
         L"begin-ui-element",
         fmt::format(L"hr={:#x} host_pbShow={} element_id={} activate_flags={:#x} uielement_enabled_only={} "
-                    L"uiless_ignored={} final_show={} host_uiless={}",
+                    L"game={} final_show={} host_uiless={}",
                     static_cast<unsigned>(beginHr), hostShow, _uiElementId, _pTextService->_dwActivateFlags,
-                    _pTextService->_IsUiLessMode(), Global::IgnoreHostUiLess, _isShowMode, Global::HostUiLessMode));
+                    _pTextService->_IsUiLessMode(), Global::GameCompatMode, _isShowMode, Global::HostUiLessMode));
 
 Exit:
     return hr;

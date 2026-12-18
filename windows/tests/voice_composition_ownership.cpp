@@ -118,6 +118,15 @@ HRESULT SafeRangeGetText(TestRange *range, TfEditCookie, DWORD, wchar_t *text, U
     return S_OK;
 }
 
+void DebugTsfIssue47(const wchar_t *, uint64_t, UINT, wchar_t, UINT, UINT, int, BOOL, size_t, HRESULT, uint64_t)
+{
+}
+
+bool IsDeliveredServerRequestId(uint64_t requestId)
+{
+    return requestId != 0 && requestId != UINT64_MAX;
+}
+
 class CMetasequoiaIME
 {
   public:
@@ -139,7 +148,8 @@ class CMetasequoiaIME
     {
         return epoch == expected;
     }
-    HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &, bool * = nullptr);
+    uint64_t _lastCandidateRequestId = 0;
+    HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &, bool * = nullptr, uint64_t = 0);
     HRESULT _CommitMultilineCandidate(TfEditCookie, TestContext *, const std::wstring &)
     {
         ++multilineCommits;
@@ -148,8 +158,7 @@ class CMetasequoiaIME
     }
     HRESULT _AddComposingAndChar(TfEditCookie, TestContext *, CStringRange *, bool = false);
     HRESULT _AddCharAndFinalize(TfEditCookie, TestContext *, CStringRange *, bool = false);
-    HRESULT _InsertTextToComposition(TfEditCookie, TestContext *, CStringRange *);
-    HRESULT _SetCompositionTextAndSelection(TfEditCookie, TestContext *, CStringRange *);
+    HRESULT _InsertTextToComposition(TfEditCookie, TestContext *, CStringRange *, bool = false, bool = false);
     HRESULT _HandleUpdateVoiceComposition(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _HandleCommitVoiceComposition(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _HandleCancelVoiceComposition(TfEditCookie, TestContext *);
@@ -257,8 +266,41 @@ int main()
                   "separate selections of the same candidate must each commit once");
         }
     }
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        ime._StartComposition(&target);
+        target.range.duringWrite = [&] {
+            if (target.range.writes == 1)
+                ime._CommitCandidateText(0, &target, L"test", nullptr, 51);
+        };
+        ime._CommitCandidateText(0, &target, L"test", nullptr, 51);
+        ime._CommitCandidateText(0, &target, L"test", nullptr, 51);
+        check(target.range.writes == 1 && ime.commits == 1, "a reentrant or late reply cannot repeat a write");
+        ime._StartComposition(&target);
+        ime._CommitCandidateText(0, &target, L"test", nullptr, 52);
+        check(target.range.writes == 2 && ime.commits == 2, "a new request may commit the same text");
+    }
+    for (const bool preedit : {false, true})
+    {
+        for (const bool replace : {false, true})
+        {
+            CMetasequoiaIME ime;
+            TestContext target, next;
+            ime._StartComposition(&target);
+            target.range.writeResult = E_FAIL;
+            if (replace)
+                target.range.duringWrite = [&] { ime._StartComposition(&next); };
+            CStringRange text{L"test"};
+            const HRESULT result =
+                preedit ? ime._AddComposingAndChar(0, &target, &text) : ime._AddCharAndFinalize(0, &target, &text);
+            check(target.range.writes == 1 && next.range.writes == 0 &&
+                      (replace ? target.selections == 0 && result != S_OK : result == S_OK),
+                  "a failed composition write never falls through to the current selection");
+        }
+    }
     // Cover each ordinary write entry, including candidate/punctuation and explicit commits.
-    for (int entry = 0; entry != 4; ++entry)
+    for (int entry = 0; entry != 3; ++entry)
     {
         CMetasequoiaIME service;
         TestContext context;
@@ -270,8 +312,7 @@ int main()
         CStringRange keyboard{L"keyboard"};
         HRESULT hr = entry == 0   ? service._AddComposingAndChar(0, &context, &keyboard)
                      : entry == 1 ? service._AddCharAndFinalize(0, &context, &keyboard)
-                     : entry == 2 ? service._InsertTextToComposition(0, &context, &keyboard)
-                                  : service._SetCompositionTextAndSelection(0, &context, &keyboard);
+                                  : service._InsertTextToComposition(0, &context, &keyboard);
         check(hr == S_OK && !voiceMarkerDuringWrite && !service._voiceCompositionActive,
               "ordinary write releases voice ownership before reentrant host callbacks");
         int purges = service.engine.purges;

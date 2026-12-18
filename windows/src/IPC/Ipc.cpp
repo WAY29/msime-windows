@@ -716,13 +716,14 @@ bool IsCurrentThreadForegroundInput()
         return false;
     }
     const DWORD currentThread = GetCurrentThreadId();
-    if (foregroundThread == currentThread)
+    if (!Global::GameCompatMode && foregroundThread == currentThread)
     {
         return true;
     }
     GUITHREADINFO info{sizeof(info)};
-    return GetGUIThreadInfo(foregroundThread, &info) && info.hwndFocus &&
-           GetWindowThreadProcessId(info.hwndFocus, nullptr) == currentThread;
+    if (GetGUIThreadInfo(foregroundThread, &info) && info.hwndFocus)
+        return GetWindowThreadProcessId(info.hwndFocus, nullptr) == currentThread;
+    return foregroundThread == currentThread;
 }
 
 bool IsNamedpipeThreadFocused()
@@ -735,7 +736,7 @@ bool IsNamedpipeThreadFocused()
     BOOL focused = FALSE;
     if (SUCCEEDED(threadMgr->IsThreadFocus(&focused)))
     {
-        return focused != FALSE;
+        return focused != FALSE && (!Global::GameCompatMode || IsCurrentThreadForegroundInput());
     }
     // A host that cannot report TSF focus must neither stay offline forever
     // nor let a windowless process (headless Chromium started in the
@@ -1255,7 +1256,7 @@ void DebugTsfKeyLatency(const wchar_t *stage, uint64_t requestId, double elapsed
     QueueTsfDiagnosticLog(message);
 }
 
-void DebugTsfIssue47(const wchar_t *stage, uint64_t requestId, UINT code, WCHAR wch, UINT category, UINT function,
+void DebugTsfIssue47(const wchar_t *stage, uint64_t requestId, UINT code, WCHAR, UINT category, UINT function,
                      int eaten, BOOL composing, size_t virtualKeyLength, HRESULT result, uint64_t correlationToken)
 {
     if (!Global::TsfDiagnosticLogEnabled.load(std::memory_order_relaxed))
@@ -1263,47 +1264,15 @@ void DebugTsfIssue47(const wchar_t *stage, uint64_t requestId, UINT code, WCHAR 
         return;
     }
 
-    // This is an explicitly enabled, short-lived diagnostic trace. Keep both
-    // the VK and translated code point so a TestKeyDown can be matched to the
-    // exact OnKeyDown/edit-session path. Composition/candidate/document text
-    // is deliberately still excluded.
-    const wchar_t *keyClass = L"other";
-    if (wch != L'\0' && std::iswprint(static_cast<wint_t>(wch)) != 0)
-    {
-        keyClass = L"printable";
-    }
-    else if (code == VK_BACK)
-    {
-        keyClass = L"backspace";
-    }
-    else if (code == VK_DELETE)
-    {
-        keyClass = L"delete";
-    }
-    else if (code == VK_LEFT || code == VK_RIGHT || code == VK_UP || code == VK_DOWN || code == VK_HOME ||
-             code == VK_END || code == VK_PRIOR || code == VK_NEXT)
-    {
-        keyClass = L"navigation";
-    }
-    else if (code == VK_SHIFT || code == VK_CONTROL || code == VK_MENU || code == VK_LWIN || code == VK_RWIN)
-    {
-        keyClass = L"modifier";
-    }
-    else if (code == VK_RETURN || code == VK_SPACE || code == VK_TAB || code == VK_ESCAPE)
-    {
-        keyClass = L"control";
-    }
-    const wchar_t keyText[2] = {wch != L'\0' && std::iswprint(static_cast<wint_t>(wch)) != 0 ? wch : L'-', L'\0'};
-
+    // Correlate the event by request and session. Never persist VKs or translated characters.
     const uint64_t sequence = issue47Sequence.fetch_add(1, std::memory_order_relaxed) + 1;
-    const std::wstring message =
-        fmt::format(L"[msime][issue47] seq={} stage={} request={} vk=0x{:02X} wch=U+{:04X} key={} "
-                    L"key_class={} category={} function={} eaten={} composing={} buffer_len={} "
-                    L"result=0x{:08X} correlation={} uiless={} process={}\n",
-                    sequence, stage, requestId, code, static_cast<unsigned int>(wch), keyText, keyClass, category,
-                    function, eaten, composing ? 1 : 0, virtualKeyLength, static_cast<unsigned long>(result),
-                    correlationToken, Global::IsUiLessMode() ? 1 : 0,
-                    Global::current_process_name.empty() ? L"unknown" : Global::current_process_name);
+    const std::wstring message = fmt::format(
+        L"[msime][issue47] seq={} stage={} request={} backspace={} "
+        L"category={} function={} eaten={} composing={} buffer_len={} "
+        L"result=0x{:08X} correlation={} uiless={} process={}\n",
+        sequence, stage, requestId, code == VK_BACK, category, function, eaten, composing ? 1 : 0, virtualKeyLength,
+        static_cast<unsigned long>(result), correlationToken, Global::IsUiLessMode() ? 1 : 0,
+        Global::current_process_name.empty() ? L"unknown" : Global::current_process_name);
     QueueTsfDiagnosticLog(message);
 }
 

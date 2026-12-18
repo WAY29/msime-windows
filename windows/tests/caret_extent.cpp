@@ -149,6 +149,10 @@ int main()
         {"reversed height", {10, 40, 30, 20}, true, false},
         {"reversed width", {30, 20, 10, 40}, true, false},
         {"invisible text", {0, 0, 0, 0}, true, false},
+        {"unclipped invisible text", {0, 0, 0, 0}, false, false},
+        {"unclipped zero height", {10, 20, 30, 20}, false, false},
+        {"unclipped reversed width", {30, 20, 10, 40}, false, false},
+        {"left edge caret", {0, 220, 0, 251}, false, true},
     };
     int failures = 0;
     for (const auto &test : cases)

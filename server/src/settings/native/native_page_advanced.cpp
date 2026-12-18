@@ -454,9 +454,9 @@ VisualPtr BuildAdvancedPage(PageContext &context)
     {
         auto column = std::make_shared<Column>(0.0f);
         column->Add(MakeTitle(L"游戏兼容（伪装名称 实验性）"));
-        column->Add(Description(L"部分游戏（CS2、Dota 2）使用白名单，只允许固定几个输入法使用；不在名单里无法使用"));
-        column->Add(Description(L"功能不稳定：已知问题包括，上屏后的第一下退格会被游戏吞掉（游戏那边的行为）。"
-                                L"建议保持默认「拼音输入法」，或者改成任意大厂输入法的名称。"));
+        column->Add(Description(L"CS2 和 Dota 2 在无边框窗口下可以由水杉显示候选。独占全屏需要游戏绘制候选。"));
+        column->Add(Description(L"启用兼容名称后，游戏可能吞掉上屏后的第一次退格。遇到此问题，请切到无边框窗口，"
+                                L"取消勾选并应用，然后重启游戏。"));
         state->compatEnabled = std::make_shared<CheckOption>(L"启用游戏兼容名称");
         state->compatEnabled->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         state->compatEnabled->SetHorizontalAlignment(msimeui::HorizontalAlignment::Leading);

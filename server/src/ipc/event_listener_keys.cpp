@@ -903,7 +903,7 @@ void HandleTranslationCommitKey(uint64_t client_id, uint64_t activation_epoch, u
     }
 
     // 和数字/空格选词一样，先等画面追上已发布的那一页，否则取到的是用户没看见的那条译文。
-    WaitForCandidateRenderSync(Global::Keycode);
+    WaitForCandidateRenderSync();
     EnsureCandidatePageReady();
 
     auto &ui = Global::candidate_ui;
@@ -983,7 +983,7 @@ void HandleDictionaryLookupKey(uint64_t client_id, uint64_t activation_epoch, ui
     if (GetConfiguredDrDictLookupCandidateHotkey() && !Global::candidate_ui.items.empty())
     {
         // 和译文上屏一样，先等画面追上已发布的那一页，查的才是用户看见的那个高亮候选。
-        WaitForCandidateRenderSync(Global::Keycode);
+        WaitForCandidateRenderSync();
         EnsureCandidatePageReady();
         const auto &ui = Global::candidate_ui;
         const size_t index = static_cast<size_t>((std::max)(0, ui.selected_index_in_page));
@@ -1625,7 +1625,7 @@ void HandleImeKey(uint64_t client_id, uint64_t activation_epoch, uint64_t reques
                 // intact and answer like an out-of-range selection instead. The
                 // reply must still go out: HandleImeKey has no common send step,
                 // and a missing reply is read as a transport failure.
-                CAND_DIAG_LOGF(L"punctuation-page-missing keycode=0x{:X} input_units={} page_units={}", Global::Keycode,
+                CAND_DIAG_LOGF(L"punctuation-page-missing input_units={} page_units={}",
                                g_inputSession ? g_inputSession->get_pinyin_sequence_with_cases().size() : 0,
                                ui.page_words.size());
                 ui.selected_text = L"OutofRange";

@@ -120,12 +120,13 @@ add_test(NAME reconnect_recovery COMMAND test_reconnect_recovery)
 # status packets that do not enter either reconnect handler.
 set(focus_activation_ipc_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/IPC/Ipc.cpp")
 set(focus_activation_ime_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/IME/MetasequoiaIME.cpp")
+set(focus_key_sink_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Key/KeyEventSink.cpp")
 set(focus_activation_generator "${CMAKE_CURRENT_SOURCE_DIR}/generate_focus_activation_fixture.py")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${focus_activation_ipc_source}" "${focus_activation_ime_source}" "${focus_activation_generator}")
+    "${focus_activation_ipc_source}" "${focus_activation_ime_source}" "${focus_key_sink_source}" "${focus_activation_generator}")
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" -B "${focus_activation_generator}"
-        "${focus_activation_ipc_source}" "${focus_activation_ime_source}" "${reconnect_key_source}"
+        "${focus_activation_ipc_source}" "${focus_activation_ime_source}" "${reconnect_key_source}" "${focus_key_sink_source}"
         "${CMAKE_CURRENT_BINARY_DIR}/focus_activation_source.h"
     COMMAND_ERROR_IS_FATAL ANY)
 add_executable(test_focus_activation focus_activation.cpp)

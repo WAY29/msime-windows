@@ -311,7 +311,7 @@ HRESULT CTfTextLayoutSink::_GetTextExt(_Out_ RECT *lpRect, _Out_ POINT *lpAnchor
         lpRect->bottom = Global::INVALID_Y;
         *lpAnchor = {0, Global::INVALID_Y};
     }
-    else if (isClipped && lpRect && !IsUsableCaretExtent(lpRect->left, lpRect->top, lpRect->right, lpRect->bottom))
+    else if (!IsUsableCaretExtent(lpRect->left, lpRect->top, lpRect->right, lpRect->bottom))
     {
         // Clipping can leave a usable zero-width caret; only reject extents
         // without a valid position and height

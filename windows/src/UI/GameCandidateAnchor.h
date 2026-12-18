@@ -3,6 +3,7 @@
 #include "CandidateUiLessPolicy.h"
 #include "Key/CaretAnchorPolicy.h"
 #include <Windows.h>
+#include <imm.h>
 #include <shellapi.h>
 
 namespace CandidateUiLessPolicy
@@ -17,7 +18,8 @@ inline std::optional<Point> ResolveGameAnchor()
         return std::nullopt;
 
     QUERY_USER_NOTIFICATION_STATE state{};
-    if (FAILED(SHQueryUserNotificationState(&state)) || state == QUNS_RUNNING_D3D_FULL_SCREEN)
+    if (FAILED(SHQueryUserNotificationState(&state)) || state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+        state == QUNS_PRESENTATION_MODE)
         return std::nullopt;
 
     RECT client{};
@@ -31,14 +33,18 @@ inline std::optional<Point> ResolveGameAnchor()
     if (!toScreen(foreground, start) || !toScreen(foreground, end))
         return std::nullopt;
 
+    const Bounds bounds{start.x, start.y, end.x + 1, end.y + 1};
     std::optional<Point> caret, mouse, messagePoint;
     GUITHREADINFO info{sizeof(info)};
-    if (GetGUIThreadInfo(thread, &info) && info.hwndCaret && info.hwndCaret == info.hwndFocus &&
-        GetAncestor(info.hwndCaret, GA_ROOT) == foreground && IsWindowVisible(info.hwndCaret) &&
+    if (!GetGUIThreadInfo(thread, &info))
+        return std::nullopt;
+    if (info.hwndCaret && info.hwndCaret == info.hwndFocus && GetAncestor(info.hwndCaret, GA_ROOT) == foreground &&
+        IsWindowVisible(info.hwndCaret) &&
         IsUsableCaretExtent(info.rcCaret.left, info.rcCaret.top, info.rcCaret.right, info.rcCaret.bottom))
     {
-        POINT bottom{info.rcCaret.left, info.rcCaret.bottom};
-        if (toScreen(info.hwndCaret, bottom))
+        POINT top{info.rcCaret.left, info.rcCaret.top}, bottom{info.rcCaret.left, info.rcCaret.bottom};
+        if (toScreen(info.hwndCaret, top) && (top.x != start.x || top.y != start.y) &&
+            toScreen(info.hwndCaret, bottom) && bounds.Contains({bottom.x, bottom.y}))
             caret = Point{bottom.x, bottom.y};
     }
 
@@ -58,9 +64,29 @@ inline std::optional<Point> ResolveGameAnchor()
         }
     }
 
+    // Only read our own focused IMM context. No IME messages are synthesized.
+    const HWND focus = GetFocus();
+    if (!caret && focus && focus == info.hwndFocus && GetAncestor(focus, GA_ROOT) == foreground)
+    {
+        if (const HIMC context = ImmGetContext(focus))
+        {
+            CANDIDATEFORM form{};
+            const bool positioned = ImmGetCandidateWindow(context, 0, &form) && form.dwStyle == CFS_EXCLUDE;
+            ImmReleaseContext(focus, context);
+            POINT first{form.rcArea.left, form.rcArea.top}, last{form.rcArea.right - 1, form.rcArea.bottom - 1};
+            if (positioned && !IsRectEmpty(&form.rcArea) && toScreen(focus, first) && toScreen(focus, last) &&
+                toScreen(focus, form.ptCurrentPos))
+            {
+                caret =
+                    InputAreaAnchor(bounds, {first.x, first.y, last.x + 1, last.y + 1},
+                                    {form.ptCurrentPos.x, form.ptCurrentPos.y}, messagePoint ? messagePoint : mouse);
+            }
+        }
+    }
+
     const UINT dpi = GetDpiForWindow(foreground);
-    if (!dpi || GetForegroundWindow() != foreground)
+    if (!dpi || GetForegroundWindow() != foreground || GetFocus() != focus)
         return std::nullopt;
-    return GameAnchor({start.x, start.y, end.x + 1, end.y + 1}, caret, mouse, static_cast<int>(dpi), messagePoint);
+    return GameAnchor(bounds, caret, mouse, static_cast<int>(dpi), messagePoint);
 }
 } // namespace CandidateUiLessPolicy

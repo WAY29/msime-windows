@@ -329,8 +329,7 @@ HRESULT CMetasequoiaIME::_HandleCycleInputMode(TfEditCookie ec, _In_ ITfContext 
         commitString.Set(commitText.c_str(), commitText.length());
         // A refused composition write must never fall back to the current
         // selection, which may no longer cover the same text.
-        const HRESULT result = _pComposition ? _SetCompositionTextAndSelection(ec, pContext, &commitString)
-                                             : _AddCharAndFinalize(ec, pContext, &commitString, true);
+        const HRESULT result = _AddCharAndFinalize(ec, pContext, &commitString, true);
         if (result != S_OK)
         {
             return result;
@@ -1698,7 +1697,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITf
     if (hasActiveComposition)
     {
         bool completedHere = false;
-        hr = _CommitCandidateText(ec, pContext, punctuationCommitText, &completedHere);
+        hr = _CommitCandidateText(ec, pContext, punctuationCommitText, &completedHere, requestId);
         if (!completedHere)
             return hr;
     }

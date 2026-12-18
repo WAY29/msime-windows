@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cstdint>
 #include <iostream>
+#include <vector>
 
 using BOOL = int;
 using DWORD = unsigned long;
@@ -28,6 +29,21 @@ bool GameCompatMode = false;
 struct ITfContext
 {
 };
+
+using WPARAM = unsigned;
+constexpr int VK_TAB = 9, VK_SHIFT = 16, VK_CONTROL = 17, VK_MENU = 18, S_OK = 0;
+int heldModifier = 0;
+int GetKeyState(int key)
+{
+    return key == heldModifier ? 0x8000 : 0;
+}
+enum class DeferredKeyFailureKind
+{
+    Resync
+};
+template <typename... Args> void DebugTsfIssue47(Args...)
+{
+}
 
 using HWND = unsigned;
 HWND focusWindow = 1;
@@ -65,6 +81,25 @@ struct CMetasequoiaIME
     }
     bool _IsDeferredKeyReplayCurrent(uint64_t, uint64_t, ITfContext *) const;
     bool _IsKeyEditTargetCurrent(uint64_t, ITfContext *, uint64_t) const;
+    bool _PassThroughGameKey(WPARAM);
+    bool _shiftHotkeyArmed = true, _backspaceHoldArmed = true;
+    bool _pCandidateListUIPresenter = false;
+    std::vector<int> _deferredKeyDowns;
+    std::atomic<bool> _localSessionResetPending{false};
+    int resets = 0;
+    bool _IsComposing() const
+    {
+        return _pContext != nullptr;
+    }
+    uint64_t _CaptureCompositionEpoch() const
+    {
+        return 1;
+    }
+    void _ResetSessionAfterFailure(DeferredKeyFailureKind)
+    {
+        ++resets;
+        _localSessionResetPending = true;
+    }
 };
 
 CMetasequoiaIME *boundFocusStateOwner = nullptr;
@@ -259,10 +294,18 @@ int main()
     service.top = &a;
     CHECK(service._IsKeyEditTargetCurrent(44, &a, 0));
     Global::GameCompatMode = true;
+    win32Foreground = true;
     service.threadMgr.focused = false;
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
     service.threadMgr.focused = true;
     CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    win32Foreground = false;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 0));
+    Global::GameCompatMode = false;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    Global::GameCompatMode = true;
+    win32Foreground = true;
     // Win32 EDIT controls can share a single TSF top context. A focus change must still
     // reject the old key, and a pushed result has no deferred key to validate against.
     service._deferredKeyInFlight.focusWindow = 1;
@@ -280,6 +323,23 @@ int main()
     CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
     ++service._deferredKeyFocusGeneration;
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+
+    // The overlay can switch logical fields without changing the HWND or top context.
+    CHECK(!service._PassThroughGameKey(VK_TAB));
+    heldModifier = VK_SHIFT;
+    Global::GameCompatMode = false;
+    CHECK(!service._PassThroughGameKey(VK_TAB));
+    Global::GameCompatMode = true;
+    CHECK(!service._PassThroughGameKey('A'));
+    CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
+    CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
+    CHECK(!service._shiftHotkeyArmed && !service._backspaceHoldArmed);
+    service._localSessionResetPending = false;
+    service._hasDeferredKeyInFlight = false;
+    CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
+    win32Foreground = false;
+    service._deferredKeyDowns.push_back(1);
+    CHECK(service._PassThroughGameKey('A') && service.resets == 2);
 
     std::cout << "Foreground activation, delayed focus and acknowledged cleanup guards passed\n";
     return 0;

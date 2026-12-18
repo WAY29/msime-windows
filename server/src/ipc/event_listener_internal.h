@@ -359,7 +359,7 @@ void ClearState();
 // 和高亮移到它那一项，这里只能按工作线程的列表结算，不能拿屏幕上那一页的页内下标去套。
 void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_epoch, int forced_index_in_page = -1,
                          bool count_first_word = true, bool resolve_live_page = false);
-void WaitForCandidateRenderSync(UINT keycode);
+void WaitForCandidateRenderSync();
 void ApplyCloudCandidate(const std::string &candidate, const std::string &pinyin, uint64_t generation,
                          const std::optional<metasequoia::OnlineQuery> &query);
 void ApplyRescoredOrder();

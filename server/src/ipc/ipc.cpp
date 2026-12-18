@@ -216,12 +216,6 @@ void LogPipeDisconnected(const wchar_t *pipe_name, UINT msg_type)
     FANY_IPC_LOGF(L"[msime]: [ipc] Attempted to write to disconnected pipe {}: msg_type={}", pipe_name, msg_type);
 }
 
-void LogPipeWriteTarget(const wchar_t *pipe_name, uint64_t client_id, UINT msg_type, const std::wstring &payload)
-{
-    FANY_IPC_LOGF(L"[msime]: [ipc] write target: pipe={}, client_id={}, msg_type={}, payload={}", pipe_name, client_id,
-                  msg_type, payload);
-}
-
 // The account the server process runs as. It owns every pipe name the server publishes, and besides LocalSystem it is
 // the only account the pipe DACL admits.
 std::wstring GetProcessUserSidString()
@@ -1227,7 +1221,9 @@ uint64_t DeactivatePipeClient(uint64_t client_id, uint64_t main_registration_id)
         return 0;
     }
     const uint64_t epoch = g_active_client_state.deactivate(client_id);
-    if (epoch != 0)
+    // A suspension may arrive after another client acquired the route. Retire
+    // this registration's token too, without touching the new owner's epoch.
+    if (it->second.focus_token != 0)
     {
         it->second.inactive_focus_token = it->second.focus_token;
         it->second.focus_token = 0;
@@ -1587,7 +1583,6 @@ bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, 
                       msg_type, pipeData.size());
         return false;
     }
-    LogPipeWriteTarget(L"to-tsf", client_id, msg_type, pipeData);
 
     std::shared_ptr<PipeEndpoint> endpoint;
     DWORD bytes_written = 0;
@@ -1738,7 +1733,6 @@ bool SendWorkerPacket(uint64_t client_id, uint64_t activation_epoch, bool requir
                       msg_type, pipe_data.size());
         return false;
     }
-    LogPipeWriteTarget(L"to-tsf-worker", client_id, msg_type, pipe_data);
 
     std::shared_ptr<PipeEndpoint> endpoint;
     DWORD bytes_written = 0;

@@ -10,7 +10,7 @@ composition, keys, output = map(Path, sys.argv[1:])
 generated = "// Generated from production voice ownership paths; do not edit.\n"
 for path, names in (
     (composition, ("_AddComposingAndChar", "_AddCharAndFinalize", "_InsertTextToComposition",
-                   "_SetCompositionTextAndSelection", "_CommitCandidateText")),
+                   "_CommitCandidateText")),
     (keys, ("_HandleUpdateVoiceComposition", "_HandleCommitVoiceComposition", "_HandleCancelVoiceComposition")),
 ):
     source = path.read_text(encoding="utf-8")

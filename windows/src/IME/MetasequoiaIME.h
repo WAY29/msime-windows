@@ -294,7 +294,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     HRESULT _HandleCancel(TfEditCookie ec, _In_ ITfContext *pContext);
     HRESULT _HandleEscapeCancel(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId);
     HRESULT _CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text,
-                                 _Out_opt_ bool *completedHere = nullptr);
+                                 _Out_opt_ bool *completedHere = nullptr, uint64_t requestId = 0);
     // 多行候选（多行快捷短语）不借组合提交：先结束组合，再按行写进文档。
     HRESULT _CommitMultilineCandidate(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
     HRESULT _WriteTextAtSelection(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text);
@@ -723,9 +723,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
                                  bool voicePreview = false);
     HRESULT _AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString,
                                 bool requireSelection = false);
-    HRESULT _InsertTextToComposition(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString);
-    HRESULT _SetCompositionTextAndSelection(TfEditCookie ec, _In_ ITfContext *pContext,
-                                            _In_ CStringRange *pstrAddString);
+    HRESULT _InsertTextToComposition(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString,
+                                     bool preedit = false, bool voicePreview = false);
 
     BOOL _FindComposingRange(TfEditCookie ec, _In_ ITfContext *pContext, _In_ ITfRange *pSelection,
                              _Outptr_result_maybenull_ ITfRange **ppRange);
@@ -790,6 +789,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
                      bool freshCompositionState = false);
 
     bool _IsCompositionActiveForKeyGuard();
+    bool _PassThroughGameKey(WPARAM key);
     bool _ApplyBackspaceHoldGuard(WPARAM wParam, LPARAM lParam);
     void _ApplyCapsLockKeyDownSideEffects(bool capsLockEnabled);
     void _QueueCapsLockEdge(bool actualKeyDown);
@@ -967,6 +967,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     std::atomic<uint64_t> _expectedWorkerFocusToken;
     std::atomic<uint64_t> _acknowledgedWorkerFocusToken;
     std::atomic<uint64_t> _compositionEpoch;
+    uint64_t _lastCandidateRequestId = 0;
     // De-duplicates the two composition exits that can observe the same commit
     // (_TerminateComposition can re-enter OnCompositionTerminated). Reset when
     // the next composition is created; see _CaptureCompositionStats.

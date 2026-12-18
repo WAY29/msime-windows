@@ -157,6 +157,9 @@ STDAPI CMetasequoiaIME::OnKillThreadFocus()
     _backspaceHoldArmed = false;
     _focusLostToWindowsTextInputHost = false;
     (void)_CaptureWindowsTextInputHostFocusLoss();
+    if (Global::GameCompatMode && !_focusLostToWindowsTextInputHost && !IsCurrentThreadForegroundInput() &&
+        (_IsComposing() || _pCandidateListUIPresenter || _hasDeferredKeyInFlight || !_deferredKeyDowns.empty()))
+        _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
     // Some hosts report only thread-focus loss on an application switch.
     // Same-process auxiliary windows and TextInputHost do not end the preview.
     if (_voiceCompositionActive && _IsComposing() && !_focusLostToWindowsTextInputHost &&

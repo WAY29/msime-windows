@@ -155,3 +155,19 @@ TEST_CASE(focus_session_ready_requires_nonzero_client_epoch_and_token)
     REQUIRE(!FanyImeIpc::CanSendFocusSessionReady(1001, 0, 77));
     REQUIRE(!FanyImeIpc::CanSendFocusSessionReady(1001, 22, 0));
 }
+
+TEST_CASE(implicit_input_cannot_displace_a_different_foreground_client)
+{
+    const auto foreground = [](uint64_t client) { return client == 2002; };
+    REQUIRE(!FanyImeIpc::CanResumeClient(2002, 1001, foreground));
+    REQUIRE(FanyImeIpc::CanResumeClient(1001, 2002, foreground));
+    REQUIRE(FanyImeIpc::CanResumeClient(3003, 1001, foreground));
+    int checks = 0;
+    const auto count = [&](uint64_t) {
+        ++checks;
+        return false;
+    };
+    REQUIRE(FanyImeIpc::CanResumeClient(0, 1001, count));
+    REQUIRE(FanyImeIpc::CanResumeClient(1001, 1001, count));
+    REQUIRE_EQ(checks, 0);
+}

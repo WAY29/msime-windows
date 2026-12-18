@@ -143,7 +143,7 @@ bool ResolveCandidateItem(int one_based_index, WordItem &item)
 // wakes us immediately), with a hard bound so a wedged UI thread cannot hang input: on timeout the
 // selection continues with the current page and the miss is recorded in the diagnostic log. Runs on
 // the IPC worker thread only.
-void WaitForCandidateRenderSync(UINT keycode)
+void WaitForCandidateRenderSync()
 {
     const bool uiless = IsUiLessMode();
     const auto renderLagsPublished = [uiless]() {
@@ -173,12 +173,12 @@ void WaitForCandidateRenderSync(UINT keycode)
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     if (!synced)
     {
-        CAND_DIAG_LOGF(L"candidate-select-render-timeout keycode={} waited_ms={} current={} rendered={}", keycode,
-                       waitedMs, Global::candidate_page_generation.load(std::memory_order_acquire),
+        CAND_DIAG_LOGF(L"candidate-select-render-timeout waited_ms={} current={} rendered={}", waitedMs,
+                       Global::candidate_page_generation.load(std::memory_order_acquire),
                        Global::rendered_candidate_page_generation.load(std::memory_order_acquire));
         return;
     }
-    CAND_DIAG_LOGF(L"candidate-select-render-synced keycode={} waited_ms={}", keycode, waitedMs);
+    CAND_DIAG_LOGF(L"candidate-select-render-synced waited_ms={}", waitedMs);
 }
 
 void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_epoch, int forced_index_in_page,
@@ -206,7 +206,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         }
         else if (forced_index_in_page < 0 && (keycode == VK_SPACE || (keycode >= '1' && keycode <= '9')))
         {
-            WaitForCandidateRenderSync(keycode);
+            WaitForCandidateRenderSync();
         }
 
         EnsureCandidatePageReady();
@@ -253,7 +253,7 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         const bool commit_page_ready = EnsureCandidatePageForComposition(client_id, activation_epoch);
         if (!commit_page_ready && !g_inputSession->get_pinyin_sequence_with_cases().empty())
         {
-            CAND_DIAG_LOGF(L"commit-page-missing keycode=0x{:X} input_units={} page_units={}", keycode,
+            CAND_DIAG_LOGF(L"commit-page-missing input_units={} page_units={}",
                            g_inputSession->get_pinyin_sequence_with_cases().size(),
                            Global::candidate_ui.page_words.size());
         }
@@ -277,12 +277,12 @@ void ProcessSelectionKey(UINT keycode, uint64_t client_id, uint64_t activation_e
         // Keyboard selection must match the painted page. Mouse clicks carry an explicit index
         // (forced_index_in_page >= 0) and keep the old behavior: waiting cannot restore the intent of a
         // click that targeted a candidate of a page that is no longer on screen.
-        WaitForCandidateRenderSync(keycode);
+        WaitForCandidateRenderSync();
     }
 
     if (page_choice && page_choice->waited)
     {
-        CAND_DIAG_LOGF(L"candidate-select-render-wait keycode={} timed_out={}", keycode, page_choice->timed_out);
+        CAND_DIAG_LOGF(L"candidate-select-render-wait timed_out={}", page_choice->timed_out);
     }
 
     EnsureCandidatePageReady();

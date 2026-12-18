@@ -6,28 +6,28 @@ int main()
     using namespace CandidateUiLessPolicy;
 
     // A normal host asks for the UI element, so the IME draws it.
-    if (!ImeDrawsElement(true, false, false))
+    if (!ImeDrawsElement(true, false))
     {
         return 1;
     }
     // A host that answers pbShow=FALSE draws the candidates itself. This is the
     // Overwatch case: activation flags did not carry UIELEMENTENABLEDONLY.
-    if (ImeDrawsElement(false, false, false))
+    if (ImeDrawsElement(false, false))
     {
         return 2;
     }
-    // IgnoreHostUiLess keeps the IME window for Valve games.
-    if (!ImeDrawsElement(false, true, true))
+    // A game with a usable anchor can use the IME window regardless of the registered name.
+    if (!ImeDrawsElement(false, true, true, true))
     {
         return 3;
     }
     // Activation flags still force UI-less for hosts that never answer.
-    if (ImeDrawsElement(true, false, true))
+    if (ImeDrawsElement(true, true))
     {
         return 4;
     }
-    // The ignored-host override wins over the activation flag.
-    if (!ImeDrawsElement(false, true, false))
+    // Exclusive fullscreen remains host-drawn even when the host allows an IME window.
+    if (ImeDrawsElement(true, false, true, false))
     {
         return 5;
     }
@@ -109,10 +109,21 @@ int main()
     {
         for (bool uiOnly : {false, true})
         {
-            if (!ImeDrawsElement(hostShow, false, uiOnly, true, true) ||
-                ImeDrawsElement(hostShow, false, uiOnly, true, false))
+            if (!ImeDrawsElement(hostShow, uiOnly, true, true) || ImeDrawsElement(hostShow, uiOnly, true, false))
                 return 23;
         }
     }
+    const Bounds line{180, 120, 1050, 164};
+    const auto imm = InputAreaAnchor(primary, line, {410, 120}, Point{830, 130});
+    if (!imm || imm->x != 410 || imm->y != 164)
+        return 24;
+    if (InputAreaAnchor(primary, line, {410, 120}, Point{780, 940}) ||
+        InputAreaAnchor(primary, line, {410, 940}, origin) || InputAreaAnchor(primary, {0, 0, 1, 24}, origin, origin) ||
+        InputAreaAnchor(primary, {1, 1, 12, 1}, {2, 1}, origin) ||
+        InputAreaAnchor(primary, {1, 1, 4000, 22}, {20, 1}, origin))
+        return 25;
+    const auto secondMonitor = InputAreaAnchor(client, {-3500, 100, -3000, 164}, {-3250, 100}, std::nullopt);
+    if (!secondMonitor || secondMonitor->x != -3250 || secondMonitor->y != 164)
+        return 26;
     return 0;
 }

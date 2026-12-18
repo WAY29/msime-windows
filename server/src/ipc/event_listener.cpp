@@ -1065,16 +1065,16 @@ bool SendCurrentDataToClient(uint64_t client_id, uint64_t activation_epoch, uint
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::OutofRange;
         msg_type = Global::MsgTypeToTsf;
     }
-    FANY_IPC_LOGF(L"[msime]: [ipc] send-current-data: msg_type={}, text={}", msg_type,
-                  ::Global::candidate_ui.selected_text);
     const ULONGLONG send_started_at_ms = GetTickCount64();
     const bool sent = SendToTsfClientViaNamedpipe(client_id, activation_epoch, msg_type, request_id,
                                                   ::Global::candidate_ui.selected_text);
     const ULONGLONG send_elapsed_ms = GetTickCount64() - send_started_at_ms;
-    if (!sent || send_elapsed_ms >= 8)
+    if (!sent || send_elapsed_ms >= 8 || msg_type == Global::DataFromServerMsgType::Normal ||
+        msg_type == Global::DataFromServerMsgType::CommitExactText)
     {
-        DIAG_LOGF(L"[key-latency] side=server stage=reply-send request={} client={} epoch={} elapsed_ms={} sent={}",
-                  request_id, client_id, activation_epoch, send_elapsed_ms, sent);
+        DIAG_LOGF(
+            L"[key-latency] side=server stage=reply-send request={} client={} epoch={} elapsed_ms={} sent={} type={}",
+            request_id, client_id, activation_epoch, send_elapsed_ms, sent, msg_type);
     }
     if (sent &&
         (msg_type == Global::DataFromServerMsgType::Normal ||

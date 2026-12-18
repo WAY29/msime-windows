@@ -206,7 +206,8 @@ class CDeferredApplicationTextEditSession : public CEditSessionBase
             _pTextService->_IsDeferredKeyReplayCurrent(_replayToken, _focusGeneration, _pContext);
         const bool fallbackActive = _pTextService->_IsServerUnavailableFallbackActive();
         const bool focusCurrent = _pTextService->_IsFocusSessionCurrent(_focusToken, _pContext);
-        if (!replayCurrent || (!fallbackActive && !focusCurrent))
+        if (!replayCurrent || (!fallbackActive && !focusCurrent) ||
+            (Global::GameCompatMode && !IsNamedpipeThreadFocused()))
         {
             _pTextService->_FailDeferredKey(_replayToken, DeferredKeyFailureReason::Superseded);
             return S_FALSE;

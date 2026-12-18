@@ -881,6 +881,26 @@ void CMetasequoiaIME::_NotePassthroughStatistics(UINT virtualKey, WCHAR wch, boo
     MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(&wch, 1));
 }
 
+// Overlay transitions can leave the HWND, document and TSF thread unchanged. Discard
+// only the unfinished composition and its queued edits, never replay the shortcut.
+bool CMetasequoiaIME::_PassThroughGameKey(WPARAM key)
+{
+    if (!Global::GameCompatMode)
+        return false;
+    const bool switching = key == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000) &&
+                           !(GetKeyState(VK_MENU) & 0x8000);
+    if (!switching && IsNamedpipeThreadFocused())
+        return false;
+    DebugTsfIssue47(switching ? L"game-field-switch" : L"game-background", 0, 0, 0, 0, 0, 0, _IsComposing(), 0, S_OK,
+                    _CaptureCompositionEpoch());
+    if (!_localSessionResetPending.load(std::memory_order_acquire) &&
+        (_IsComposing() || _pCandidateListUIPresenter || _hasDeferredKeyInFlight || !_deferredKeyDowns.empty()))
+        _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
+    _shiftHotkeyArmed = false;
+    _backspaceHoldArmed = false;
+    return true;
+}
+
 //+---------------------------------------------------------------------------
 //
 // ITfKeyEventSink::OnTestKeyDown
@@ -894,7 +914,7 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
     {
         return E_INVALIDARG;
     }
-    if (IsSelfGeneratedSendInputExtraInfo(static_cast<ULONG_PTR>(GetMessageExtraInfo())))
+    if (IsSelfGeneratedSendInputExtraInfo(static_cast<ULONG_PTR>(GetMessageExtraInfo())) || _PassThroughGameKey(wParam))
     {
         _capsLockTestKeyDownPending = false;
         *pIsEaten = FALSE;
@@ -1068,7 +1088,7 @@ STDAPI CMetasequoiaIME::OnKeyDown(ITfContext *pContext, WPARAM wParam, LPARAM lP
     {
         return E_INVALIDARG;
     }
-    if (IsSelfGeneratedSendInputExtraInfo(static_cast<ULONG_PTR>(GetMessageExtraInfo())))
+    if (IsSelfGeneratedSendInputExtraInfo(static_cast<ULONG_PTR>(GetMessageExtraInfo())) || _PassThroughGameKey(wParam))
     {
         _capsLockTestKeyDownPending = false;
         *pIsEaten = FALSE;

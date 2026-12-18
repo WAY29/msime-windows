@@ -1381,35 +1381,11 @@ bool CMetasequoiaIME::_CaptureCompositionStats(TfEditCookie ec, _In_ ITfComposit
 HRESULT CMetasequoiaIME::_AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *pContext,
                                               _In_ CStringRange *pstrAddString, bool voicePreview)
 {
-    // Keyboard text takes ownership before SetText: a host may terminate the composition
-    // reentrantly while applying it. Only streaming voice updates retain the preview marker.
+    if (_pComposition)
+        return _InsertTextToComposition(ec, pContext, pstrAddString, true, voicePreview);
+
     _voiceCompositionActive = voicePreview;
     HRESULT hr = S_OK;
-
-    if (_pComposition != nullptr)
-    {
-        ITfRange *pRangeComposition = nullptr;
-        hr = _pComposition->GetRange(&pRangeComposition);
-        if (SUCCEEDED(hr) && pRangeComposition != nullptr)
-        {
-            hr = SafeRangeSetText(pRangeComposition, ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
-            if (SUCCEEDED(hr))
-            {
-                _SetCompositionDisplayAttributesForRange(ec, pContext, pRangeComposition, _gaDisplayAttributeInput);
-
-                TF_SELECTION sel;
-                pRangeComposition->Collapse(ec, TF_ANCHOR_END);
-                sel.range = pRangeComposition;
-                sel.style.ase = TF_AE_NONE;
-                sel.style.fInterimChar = FALSE;
-                pContext->SetSelection(ec, 1, &sel);
-
-                pRangeComposition->Release();
-                return hr;
-            }
-            pRangeComposition->Release();
-        }
-    }
 
     ULONG fetched = 0;
     TF_SELECTION tfSelection;
@@ -1460,17 +1436,11 @@ HRESULT CMetasequoiaIME::_AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *
 HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext,
                                              _In_ CStringRange *pstrAddString, bool requireSelection)
 {
+    if (_pComposition)
+        return _InsertTextToComposition(ec, pContext, pstrAddString);
+
     _voiceCompositionActive = false;
     HRESULT hr = E_FAIL;
-
-    if (_pComposition != nullptr)
-    {
-        hr = _SetCompositionTextAndSelection(ec, pContext, pstrAddString);
-        if (SUCCEEDED(hr))
-        {
-            return hr;
-        }
-    }
 
     ULONG fetched = 0;
     TF_SELECTION tfSelection;
@@ -1504,10 +1474,22 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
 }
 
 HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *pContext, const std::wstring &text,
-                                              _Out_opt_ bool *completedHere)
+                                              _Out_opt_ bool *completedHere, uint64_t requestId)
 {
     if (completedHere)
         *completedHere = false;
+    // A host may re-enter while SetText is still on the stack. Claim the request before
+    // crossing COM. Worker clicks have their own one-shot token and no request id.
+    if (IsDeliveredServerRequestId(requestId))
+    {
+        if (_lastCandidateRequestId == requestId)
+        {
+            DebugTsfIssue47(L"candidate-already-handled", requestId, 0, 0, 0, 0, -1, _pComposition != nullptr, 0,
+                            S_FALSE, _CaptureCompositionEpoch());
+            return S_OK;
+        }
+        _lastCandidateRequestId = requestId;
+    }
     if (text.find(L'\n') != std::wstring::npos)
     {
         const HRESULT hr = _CommitMultilineCandidate(ec, pContext, text);
@@ -1521,6 +1503,7 @@ HRESULT CMetasequoiaIME::_CommitCandidateText(TfEditCookie ec, _In_ ITfContext *
     const uint64_t epoch = _CaptureCompositionEpoch();
     HRESULT hr = _pComposition ? _InsertTextToComposition(ec, pContext, &candidate)
                                : _AddCharAndFinalize(ec, pContext, &candidate, true);
+    DebugTsfIssue47(L"candidate-write-result", requestId, 0, 0, 0, 0, -1, _pComposition != nullptr, 0, hr, epoch);
     // 宿主可能在 SetText 内结束组合。此时也不能把余码或配对标点的光标移动应用到新组合。
     if (!_IsCompositionEpochCurrent(epoch))
         return S_OK;
@@ -1586,9 +1569,9 @@ HRESULT CMetasequoiaIME::_WriteTextAtSelection(TfEditCookie ec, _In_ ITfContext 
 }
 
 HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfContext *pContext,
-                                                  _In_ CStringRange *pstrAddString)
+                                                  _In_ CStringRange *pstrAddString, bool preedit, bool voicePreview)
 {
-    _voiceCompositionActive = false;
+    _voiceCompositionActive = voicePreview;
     if (_pComposition == nullptr)
     {
         return E_FAIL;
@@ -1621,7 +1604,9 @@ HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfConte
             hr = S_OK;
         }
     }
-    if (SUCCEEDED(hr) && _IsCompositionEpochCurrent(epoch))
+    if (preedit && hr == S_OK && _IsCompositionEpochCurrent(epoch))
+        _SetCompositionDisplayAttributesForRange(ec, pContext, pRangeComposition, _gaDisplayAttributeInput);
+    if (hr == S_OK && _IsCompositionEpochCurrent(epoch))
     {
         TF_SELECTION tfSelection;
         pRangeComposition->Collapse(ec, TF_ANCHOR_END);
@@ -1632,44 +1617,7 @@ HRESULT CMetasequoiaIME::_InsertTextToComposition(TfEditCookie ec, _In_ ITfConte
     }
 
     pRangeComposition->Release();
-    return hr;
-}
-
-//+---------------------------------------------------------------------------
-//
-// _SetCompositionTextAndSelection
-//
-//----------------------------------------------------------------------------
-
-HRESULT CMetasequoiaIME::_SetCompositionTextAndSelection(TfEditCookie ec, _In_ ITfContext *pContext,
-                                                         _In_ CStringRange *pstrAddString)
-{
-    _voiceCompositionActive = false;
-    if (_pComposition == nullptr)
-    {
-        return E_FAIL;
-    }
-
-    ITfRange *pRangeComposition = nullptr;
-    HRESULT hr = _pComposition->GetRange(&pRangeComposition);
-    if (FAILED(hr) || pRangeComposition == nullptr)
-    {
-        return FAILED(hr) ? hr : E_FAIL;
-    }
-
-    hr = SafeRangeSetText(pRangeComposition, ec, 0, pstrAddString->Get(), (LONG)pstrAddString->GetLength());
-    if (SUCCEEDED(hr))
-    {
-        TF_SELECTION tfSelection;
-        pRangeComposition->Collapse(ec, TF_ANCHOR_END);
-        tfSelection.range = pRangeComposition;
-        tfSelection.style.ase = TF_AE_NONE;
-        tfSelection.style.fInterimChar = FALSE;
-        pContext->SetSelection(ec, 1, &tfSelection);
-    }
-
-    pRangeComposition->Release();
-    return hr;
+    return _IsCompositionEpochCurrent(epoch) ? hr : E_ABORT;
 }
 
 //+---------------------------------------------------------------------------
@@ -1752,7 +1700,8 @@ HRESULT CMetasequoiaIME::_SetInputString(TfEditCookie ec, _In_ ITfContext *pCont
             // pRange = pRangeInsert;
 
             /* To make TsfPad work, we need to get range manually */
-            _pComposition->GetRange(&pRange);
+            if (_pComposition)
+                _pComposition->GetRange(&pRange);
         }
     }
     if (pRange != nullptr)
