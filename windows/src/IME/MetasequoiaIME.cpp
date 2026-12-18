@@ -421,6 +421,20 @@ bool CMetasequoiaIME::_IsFocusSessionCurrent(uint64_t focusToken, _In_opt_ ITfCo
     return matches;
 }
 
+bool CMetasequoiaIME::_IsKeyEditTargetCurrent(uint64_t focusToken, _In_ ITfContext *context,
+                                              uint64_t deferredReplayToken) const
+{
+    // A posted reply looks up the current top context again. It can already be a different
+    // editor on the same thread, even while the pipe's focus token is still current.
+    if (!context || (Global::GameCompatMode && !IsNamedpipeThreadFocused()) ||
+        !_IsFocusSessionCurrent(focusToken, context))
+        return false;
+    if (_pContext && _pContext != context && !_IsSameComObject(_pContext, context))
+        return false;
+    return !deferredReplayToken ||
+           _IsDeferredKeyReplayCurrent(deferredReplayToken, _deferredKeyFocusGeneration, context);
+}
+
 uint64_t CMetasequoiaIME::_CaptureCompositionEpoch() const
 {
     return _compositionEpoch.load(std::memory_order_acquire);

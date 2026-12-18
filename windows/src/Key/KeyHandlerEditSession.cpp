@@ -72,7 +72,7 @@ STDAPI CKeyHandlerEditSession::DoEditSession(TfEditCookie ec)
         }
     }
     else if (!_pTextService->_IsServerUnavailableFallbackActive() &&
-             !_pTextService->_IsFocusSessionCurrent(_focusToken, _pContext))
+             !_pTextService->_IsKeyEditTargetCurrent(_focusToken, _pContext, _deferredReplayToken))
     {
         DebugTsfIssue47(L"edit-session-rejected-focus", _requestId, _uCode, _wch, _KeyState.Category,
                         _KeyState.Function, 1, _pTextService->_IsComposing(), 0, S_FALSE, _deferredReplayToken);

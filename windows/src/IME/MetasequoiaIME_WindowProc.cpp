@@ -83,7 +83,7 @@ class CCommitCandidateAndContinueEditSession : public CEditSessionBase
     {
         // Focus or composition may have moved between the posted message and this grant; the
         // delivery belongs to whichever session scheduled it and must not land in the next one.
-        if (!_pTextService->_IsFocusSessionCurrent(_focusToken, _pContext) ||
+        if (!_pTextService->_IsKeyEditTargetCurrent(_focusToken, _pContext, 0) ||
             !_pTextService->_IsCompositionEpochCurrent(_compositionEpoch))
         {
             return S_FALSE;

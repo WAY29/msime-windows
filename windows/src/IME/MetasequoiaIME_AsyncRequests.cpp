@@ -88,7 +88,7 @@ class CPunctuationCommitEditSession : public CEditSessionBase
             }
         } completion{_pTextService, _deferredReplayToken, false};
 
-        if (!_pTextService->_IsFocusSessionCurrent(_focusToken, _pContext) ||
+        if (!_pTextService->_IsKeyEditTargetCurrent(_focusToken, _pContext, _deferredReplayToken) ||
             !_pTextService->_IsCompositionEpochCurrent(_compositionEpoch))
         {
             return S_FALSE;

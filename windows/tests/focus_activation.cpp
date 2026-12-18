@@ -20,6 +20,15 @@ struct ITfThreadMgr
     }
 };
 
+namespace Global
+{
+bool GameCompatMode = false;
+}
+
+struct ITfContext
+{
+};
+
 struct CMetasequoiaIME
 {
     ITfThreadMgr threadMgr;
@@ -27,6 +36,26 @@ struct CMetasequoiaIME
     {
         return &threadMgr;
     }
+    ITfContext *top = nullptr;
+    ITfContext *_pContext = nullptr;
+    bool _hasDeferredKeyInFlight = true;
+    uint64_t _deferredKeyReplayToken = 9;
+    uint64_t _deferredKeyFocusGeneration = 1;
+    struct
+    {
+        uint64_t focusGeneration = 1;
+        ITfContext *context = nullptr;
+    } _deferredKeyInFlight;
+    bool _IsFocusSessionCurrent(uint64_t token, ITfContext *context) const
+    {
+        return token == 44 && context == top;
+    }
+    bool _IsSameComObject(ITfContext *a, ITfContext *b) const
+    {
+        return a == b;
+    }
+    bool _IsDeferredKeyReplayCurrent(uint64_t, uint64_t, ITfContext *) const;
+    bool _IsKeyEditTargetCurrent(uint64_t, ITfContext *, uint64_t) const;
 };
 
 CMetasequoiaIME *boundFocusStateOwner = nullptr;
@@ -205,6 +234,28 @@ int main()
     CHECK(EnsureNamedpipeFocusSessionActivated());
     CHECK(activationWrites == 3 && sentToken == 44 && !activationRequired);
     CHECK(gateDiagnostics > 0);
+
+    // A delayed reply can find a different top context under the same activation token.
+    ITfContext a, b;
+    service.threadMgr.querySucceeds = true;
+    service.top = service._deferredKeyInFlight.context = &a;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    CHECK(!service._IsKeyEditTargetCurrent(43, &a, 9));
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 8));
+    service.top = &b;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    CHECK(!service._IsKeyEditTargetCurrent(44, &b, 9));
+    service._pContext = &a;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &b, 0));
+    service.top = &a;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 0));
+    Global::GameCompatMode = true;
+    service.threadMgr.focused = false;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    service.threadMgr.focused = true;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    ++service._deferredKeyFocusGeneration;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
 
     std::cout << "Foreground activation, delayed focus and acknowledged cleanup guards passed\n";
     return 0;

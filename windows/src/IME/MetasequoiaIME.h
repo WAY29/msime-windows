@@ -449,6 +449,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     // so an old worker/key message cannot commit into the next document.
     uint64_t _CaptureFocusSessionToken() const;
     bool _IsFocusSessionCurrent(uint64_t focusToken, _In_opt_ ITfContext *expectedContext = nullptr) const;
+    bool _IsKeyEditTargetCurrent(uint64_t focusToken, _In_ ITfContext *context, uint64_t deferredReplayToken) const;
     uint64_t _CaptureCompositionEpoch() const;
     bool _IsCompositionEpochCurrent(uint64_t compositionEpoch) const;
     bool _IsCompositionCurrent(_In_opt_ ITfComposition *expectedComposition) const;
