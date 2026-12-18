@@ -1463,7 +1463,9 @@ bool SendToNamedpipe(bool *deliveryAmbiguous = nullptr)
     {
         packet.modifiers_down |= FanyImePipeFlags::SensitiveField;
     }
-    if (packet.event_type == FanyImePipeEventType::ClientActivated && Global::HostUiLessMode)
+    // ClientActivated.keycode is sticky until deactivation. A game-compatible client instead
+    // supplies UiLess on each packet so a later composition can use the Server window.
+    if (packet.event_type == FanyImePipeEventType::ClientActivated && Global::HostUiLessMode && !Global::GameCompatMode)
     {
         packet.keycode = 1;
     }

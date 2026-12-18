@@ -42,9 +42,10 @@ inline std::optional<Point> ResolveGameAnchor()
             caret = Point{bottom.x, bottom.y};
     }
 
-    CURSORINFO cursor{sizeof(cursor)};
+    // Games often draw their own pointer. CURSOR_SHOWING only describes the system cursor.
+    // GameAnchor still requires a physical position inside the current foreground client.
     POINT position{};
-    if (GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING) && GetPhysicalCursorPos(&position))
+    if (GetPhysicalCursorPos(&position))
         mouse = Point{position.x, position.y};
 
     const UINT dpi = GetDpiForWindow(foreground);

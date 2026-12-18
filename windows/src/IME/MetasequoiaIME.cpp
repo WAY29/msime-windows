@@ -782,10 +782,10 @@ STDAPI CMetasequoiaIME::ActivateEx(ITfThreadMgr *pThreadMgr, TfClientId tfClient
     const bool valveGame = Global::IsUiLessIgnoredProcess(Global::current_process_name);
     const bool gameCompatName = valveGame && !Global::ReadGameCompatProfileName().empty();
     Global::IgnoreHostUiLess = valveGame && !gameCompatName;
-    // ClientActivated makes UI-less sticky on the Server. Only a mandatory activation flag belongs there.
-    // Game-compatible hosts can switch fields within one activation, so use the per-key flag for them.
+    // The compatibility profile can switch fields within a single activation. Leave the rendering
+    // choice to its first key even if the game originally requested UI-less.
     Global::HostUiLessMode = _IsUiLessMode() && !Global::IgnoreHostUiLess;
-    Global::GameCompatMode = gameCompatName && !Global::HostUiLessMode;
+    Global::GameCompatMode = gameCompatName;
     Global::GameCandidateAnchor.reset();
     Global::CandidateUiLessMode = false;
     // Match Weasel's activation-time recovery: switching to this TIP is an

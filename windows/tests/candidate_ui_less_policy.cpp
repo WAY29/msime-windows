@@ -55,7 +55,7 @@ int main()
 
     // A game can switch input fields without reactivating TSF. The first key must use the new owner.
     if (UseHostPage(false, false, false, false) || !UseHostPage(false, true, false, false) ||
-        !UseHostPage(true, false, true, true))
+        !UseHostPage(true, false, false, true))
         return 10;
     if (!UseHostPage(false, false, true, false) || UseHostPage(false, true, true, true) ||
         UseHostPage(false, false, true, true) || !UseHostPage(false, true, true, false))
@@ -78,5 +78,12 @@ int main()
     const auto edge = GameAnchor(client, std::nullopt, Point{-1, 2158}, 192);
     if (!edge || edge->y != 2159)
         return 15;
+    // A UI-less activation in game compatibility mode can alternate between a windowed
+    // overlay with a usable pointer and exclusive fullscreen without an anchor.
+    if (UseHostPage(true, true, true, true) || !UseHostPage(true, true, true, false))
+        return 16;
+    const auto pointer = GameAnchor({0, 0, 3840, 2160}, std::nullopt, Point{450, 350}, 192);
+    if (!pointer || pointer->x != 450 || pointer->y != 374)
+        return 17;
     return 0;
 }

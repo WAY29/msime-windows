@@ -10,11 +10,11 @@
 // composition in front of the user, so it must win.
 namespace CandidateUiLessPolicy
 {
-// A host that requires UI-less at activation keeps it for its entire lifetime.
-// In game compatibility mode decide before sending the first key of each composition.
+// Only the opt-in game compatibility profile can switch renderers within a UI-less activation.
+// Exclusive fullscreen and unresolved positions have no anchor and stay host-drawn.
 constexpr bool UseHostPage(bool activationRequiresHost, bool candidateRequiresHost, bool gameCompat, bool hasAnchor)
 {
-    return activationRequiresHost || (gameCompat ? !hasAnchor : candidateRequiresHost);
+    return gameCompat ? !hasAnchor : (activationRequiresHost || candidateRequiresHost);
 }
 
 // Physical screen coordinates, including on monitors left of the primary display.
