@@ -498,11 +498,6 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         break;
     }
     case WM_TIMER: {
-        if (wParam == TIMER_GAME_TEXT)
-        {
-            pIME->_RunPendingGameText(false);
-            break;
-        }
         if (wParam == TIMER_COMMIT_REPLY_POLL)
         {
             // A committing key could not settle its reply in the last slice, so

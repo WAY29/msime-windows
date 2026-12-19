@@ -158,7 +158,6 @@ constexpr UINT_PTR TIMER_FOCUS_CARET_STATE = 7;
 // below WM_PAINT, so with a timer the host repaints between slices.
 // The id must not collide with the constants above.
 constexpr UINT_PTR TIMER_COMMIT_REPLY_POLL = 8;
-constexpr UINT_PTR TIMER_GAME_TEXT = 9;
 constexpr UINT COMMIT_REPLY_POLL_INTERVAL_MS = 1;
 // Runs after the focus status resend and the reconnect it may trigger, so the
 // Server has activated this client before the badge request arrives.
@@ -847,18 +846,6 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     ITfComposition *_pComposition;
     // With a separate candidate window, an SDL input only needs a selection bookmark.
     ITfRange *_gameInputRange = nullptr;
-    // Owner thread only. A committed suffix outlives the preedit, but never its input target.
-    struct PendingGameText
-    {
-        HWND window = nullptr;
-        ITfContext *context = nullptr;
-        uint64_t focusToken = 0;
-        ULONGLONG postedAt = 0;
-        std::wstring text;
-    } _pendingGameText;
-    void _CancelPendingGameText();
-    void _RunPendingGameText(bool finish);
-    bool _PostGameText(HWND window, ITfContext *context, uint64_t focusToken, std::wstring_view text, bool finish);
     HWND _compositionFocusWindow = nullptr;
 
     // guidatom for the display attibute.

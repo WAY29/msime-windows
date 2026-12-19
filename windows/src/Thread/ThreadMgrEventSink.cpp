@@ -92,7 +92,6 @@ STDAPI CMetasequoiaIME::OnSetFocus(_In_ ITfDocumentMgr *pDocMgrFocus, _In_ ITfDo
                                  (pDocMgrFocus && !_IsSameComObject(pDocMgrFocus, _pDocMgrLastFocused));
     if (documentChanged)
     {
-        _CancelPendingGameText();
         // The badge belongs to the document it was shown for, even when
         // editors share an HWND (or expose none). This hides only the badge;
         // candidate and input state follow their own focus rules below.

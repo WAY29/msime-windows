@@ -514,7 +514,6 @@ void CMetasequoiaIME::_RequestLocalSessionReset(_In_opt_ ITfContext *preferredCo
         // valid; the pending gate alone already fences worker deliveries.
         _workerCommitReady.store(false, std::memory_order_release);
     }
-    _CancelPendingGameText();
     _ClearPendingIpcRequests();
 
     if (_localResetEditSessionQueued)
