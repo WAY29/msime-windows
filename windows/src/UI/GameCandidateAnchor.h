@@ -61,7 +61,7 @@ inline void ReadSdlPlacement(HWND focus, Bounds bounds, std::optional<Point> &in
 }
 
 // A game overlay can share its host's TSF text store. GetTextExt then describes the field behind the overlay.
-inline std::optional<GamePlacement> ResolveGameAnchor()
+inline std::optional<GamePlacement> ResolveGameAnchor(const GamePlacement *previous = nullptr)
 {
     const HWND foreground = GetForegroundWindow();
     DWORD pid = 0;
@@ -120,6 +120,8 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
     CURSORINFO cursor{sizeof(cursor)};
     const int lineHeight = MulDiv(24, dpi, 96);
     const auto overlay = sdlMouse ? OverlayPointer(bounds, *sdlMouse, mouse, messagePoint, lineHeight) : std::nullopt;
+    if (previous && previous->overlayPointer && (overlay || !previous->CanReplaceOverlay(sdlInput, sdlMouse, mouse)))
+        return std::nullopt;
     if (overlay)
     {
         mouse = overlay;
@@ -128,8 +130,10 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
     else if (sdlInput)
         caret = sdlInput;
     const auto pointer = mouse && (mouse->x != start.x || mouse->y != start.y) ? mouse : messagePoint;
-    const bool pointing = (overlay || (!sdlInput && GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING))) &&
-                          pointer && bounds.Contains(*pointer) && (pointer->x != start.x || pointer->y != start.y);
+    const bool tracking = sdlMouse && mouse && Near(*sdlMouse, *mouse, 1);
+    const bool pointing =
+        (overlay || (!sdlInput && !tracking && GetCursorInfo(&cursor) && (cursor.flags & CURSOR_SHOWING))) && pointer &&
+        bounds.Contains(*pointer) && (pointer->x != start.x || pointer->y != start.y);
     auto sameLine = [&](Point p) {
         return !pointing || (pointer->y >= p.y - lineHeight && pointer->y <= p.y + lineHeight);
     };
@@ -184,6 +188,6 @@ inline std::optional<GamePlacement> ResolveGameAnchor()
     const auto anchor = GameAnchor(bounds, caret, mouse, static_cast<int>(dpi), messagePoint);
     if (!anchor)
         return std::nullopt;
-    return GamePlacement{bounds, *anchor, !caret && !pointing};
+    return GamePlacement{bounds, *anchor, !caret && !pointing, overlay, sdlInput};
 }
 } // namespace CandidateUiLessPolicy

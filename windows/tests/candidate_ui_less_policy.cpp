@@ -176,5 +176,16 @@ int main()
         if (!p || p->x != chat.x || p->y != chat.y)
             return 36;
     }
+    GamePlacement provisional{primary, {180, 134}, false, chat, Point{462, 124}};
+    const Point updated{498, 124};
+    if (provisional.CanReplaceOverlay(provisional.initialGameCaret, chat, chat) ||
+        provisional.CanReplaceOverlay(updated, parked, chat) || provisional.CanReplaceOverlay(updated, chat, parked) ||
+        provisional.CanReplaceOverlay(std::nullopt, chat, chat) || provisional.AcceptLayout(updated, 40))
+        return 37;
+    if (!provisional.CanReplaceOverlay(updated, chat, chat))
+        return 38;
+    provisional.initialGameCaret.reset();
+    if (!provisional.CanReplaceOverlay(updated, chat, chat))
+        return 39;
     return 0;
 }

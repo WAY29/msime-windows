@@ -23,6 +23,11 @@ struct Point
     int x, y;
 };
 
+inline bool Near(Point a, Point b, int tolerance)
+{
+    return a.x >= b.x - tolerance && a.x <= b.x + tolerance && a.y >= b.y - tolerance && a.y <= b.y + tolerance;
+}
+
 struct Bounds
 {
     int left, top, right, bottom;
@@ -38,6 +43,15 @@ struct GamePlacement
     Bounds client;
     Point point;
     bool awaitingLayout;
+    std::optional<Point> overlayPointer{};
+    std::optional<Point> initialGameCaret{};
+
+    // SDL can catch up to the pointer one frame late. Its text position must also be fresh.
+    bool CanReplaceOverlay(std::optional<Point> caret, std::optional<Point> game, std::optional<Point> mouse) const
+    {
+        return overlayPointer && caret && game && mouse && Near(*game, *overlayPointer, 1) &&
+               Near(*mouse, *overlayPointer, 1) && (!initialGameCaret || !Near(*initialGameCaret, *caret, 1));
+    }
 
     // A game can publish the text extent only after it sees the first preedit.
     // Accept its first real line, but never replace a pointer chosen for an overlay.
@@ -94,9 +108,7 @@ inline std::optional<Point> OverlayPointer(Bounds client, Point game, std::optio
                                            std::optional<Point> message, int tolerance)
 {
     const auto separate = [&](std::optional<Point> p) {
-        return p && client.Contains(*p) && (p->x != client.left || p->y != client.top) &&
-               (p->x < game.x - tolerance || p->x > game.x + tolerance || p->y < game.y - tolerance ||
-                p->y > game.y + tolerance);
+        return p && client.Contains(*p) && (p->x != client.left || p->y != client.top) && !Near(*p, game, tolerance);
     };
     if (separate(message))
         return message;

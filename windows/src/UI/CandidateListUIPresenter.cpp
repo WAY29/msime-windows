@@ -793,9 +793,10 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
     // IMM host can publish the input line during that first edit, without a TSF layout event.
     if (_notifyGameOnly)
     {
-        if (!Global::GameCandidateAnchor || !Global::GameCandidateAnchor->awaitingLayout)
+        const auto first = Global::GameCandidateAnchor;
+        if (!first || (!first->overlayPointer && !first->awaitingLayout))
             return S_OK;
-        const auto placed = CandidateUiLessPolicy::ResolveGameAnchor();
+        const auto placed = CandidateUiLessPolicy::ResolveGameAnchor(&*first);
         if (_asyncCleanupPending || _pTextService->_pCandidateListUIPresenter != this)
             return S_OK;
         if (placed && !placed->awaitingLayout)
@@ -803,6 +804,8 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
             Global::GameCandidateAnchor = placed;
             return S_OK;
         }
+        if (first->overlayPointer)
+            return S_OK;
     }
 
     RECT rcTextExt{};
