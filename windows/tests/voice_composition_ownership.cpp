@@ -47,6 +47,15 @@ struct TestSelection
 #define TF_SELECTION TestSelection
 struct TestContext
 {
+    int references = 1;
+    void AddRef()
+    {
+        ++references;
+    }
+    void Release()
+    {
+        --references;
+    }
     TestRange range;
     TestRange *otherSelection = nullptr;
     int selections = 0;
@@ -117,6 +126,15 @@ HWND GetTestFocus()
 }
 static std::wstring gameCharacters;
 static std::wstring queuedCharacters;
+static std::wstring overlayBatch;
+static std::wstring overlayText;
+static ULONGLONG tick = 100;
+static bool timerActive = false;
+static bool timerAvailable = true;
+constexpr UINT_PTR TIMER_GAME_TEXT = 9;
+#define GetTickCount64() tick
+#define SetTimer(hwnd, id, delay, callback) (timerActive = timerAvailable)
+#define KillTimer(hwnd, id) (timerActive = false)
 static int rejectAt = -1;
 static std::function<void()> afterCharacter;
 static bool gameForeground = true;
@@ -140,6 +158,9 @@ BOOL PostTestCharacter(HWND window, UINT message, uintptr_t unit, intptr_t repea
     if (static_cast<int>(queuedCharacters.size()) == rejectAt)
         return FALSE;
     queuedCharacters.push_back(static_cast<wchar_t>(unit));
+    if (overlayBatch.find(static_cast<wchar_t>(unit)) == std::wstring::npos)
+        overlayText.push_back(static_cast<wchar_t>(unit));
+    overlayBatch.push_back(static_cast<wchar_t>(unit));
     if (afterCharacter)
         afterCharacter();
     return TRUE;
@@ -221,6 +242,19 @@ class CMetasequoiaIME
         return epoch == expected;
     }
     uint64_t _lastCandidateRequestId = 0;
+    HWND _msgWndHandle = testFocus;
+    uint64_t _deferredKeyFocusGeneration = 1;
+    struct PendingGameText
+    {
+        HWND window = nullptr;
+        TestContext *context = nullptr;
+        uint64_t focusToken = 0;
+        ULONGLONG postedAt = 0;
+        std::wstring text;
+    } _pendingGameText;
+    void _CancelPendingGameText();
+    void _RunPendingGameText(bool);
+    bool _PostGameText(HWND, TestContext *, uint64_t, std::wstring_view, bool);
     HRESULT _CommitGameCandidate(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _CommitCandidateText(TfEditCookie, TestContext *, const std::wstring &, bool * = nullptr, uint64_t = 0);
     HRESULT _CommitMultilineCandidate(TfEditCookie, TestContext *, const std::wstring &)
@@ -409,6 +443,90 @@ int main()
         testFocus = reinterpret_cast<HWND>(1);
         gameForeground = true;
         afterCharacter = {};
+    }
+    // Model an overlay coalescing matching WM_CHAR messages within a single clock tick.
+    for (const auto *word : {L"额额额", L"你好你好", L"我爱我家", L"你你好好", L"😀😀", L"😀😁", L"你好吗"})
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        ime._gameInputRange = &target.range;
+        queuedCharacters.clear();
+        overlayBatch.clear();
+        overlayText.clear();
+        bool completed = false;
+        ime._CommitCandidateText(0, &target, word, &completed, 121);
+        ime._CommitCandidateText(0, &target, word, nullptr, 121);
+        for (int i = 0; i < 4 && timerActive; ++i)
+        {
+            overlayBatch.clear();
+            tick += 16;
+            ime._RunPendingGameText(false);
+        }
+        check(completed && queuedCharacters == word && overlayText == word && ime.commits == 1 && !timerActive &&
+                  target.references == 1,
+              "a single selection retains adjacent and nonadjacent repeated characters in the overlay");
+    }
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        queuedCharacters.clear();
+        overlayText.clear();
+        overlayBatch.clear();
+        for (const auto id : {201u, 202u})
+        {
+            ime._gameInputRange = &target.range;
+            ime._CommitCandidateText(0, &target, L"我爱我家", nullptr, id);
+        }
+        for (int i = 0; i < 8 && timerActive; ++i)
+        {
+            overlayBatch.clear();
+            tick += 16;
+            ime._RunPendingGameText(false);
+        }
+        check(overlayText == L"我爱我家我爱我家" && queuedCharacters == overlayText && target.references == 1 &&
+                  ime.commits == 2,
+              "two separate rapid selections stay in order without coalescing across words");
+    }
+    for (int scenario = 0; scenario < 9; ++scenario)
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        queuedCharacters.clear();
+        ime._gameInputRange = &target.range;
+        timerAvailable = scenario != 6;
+        ime._CommitCandidateText(0, &target, L"你好你好", nullptr, 131);
+        ime._RunPendingGameText(false);
+        check(queuedCharacters == (timerAvailable ? L"你好" : L"你好你好"),
+              "a same-tick timer cannot release a duplicate and a failed timer cannot strand text");
+        if (scenario == 0)
+            ++ime.focusToken;
+        if (scenario == 1)
+            testFocus = reinterpret_cast<HWND>(2);
+        if (scenario == 2)
+            gameForeground = false;
+        if (scenario == 3)
+            ime._CancelPendingGameText();
+        if (scenario == 4)
+            rejectAt = 3;
+        tick += scenario == 5 ? 1000 : 16;
+        if (scenario == 7)
+            ime._RunPendingGameText(true);
+        if (scenario == 8)
+        {
+            ime._gameInputRange = &target.range;
+            ime._CommitCandidateText(0, &target, L"呀", nullptr, 132);
+        }
+        ime._RunPendingGameText(false);
+        ime._RunPendingGameText(false);
+        const auto *expected = scenario == 4   ? L"你好你"
+                               : scenario == 8 ? L"你好你好呀"
+                               : scenario >= 6 ? L"你好你好"
+                                               : L"你好";
+        check(queuedCharacters == expected && !timerActive && target.references == 1,
+              "pending text stays ordered and never retries or survives a changed target");
+        testFocus = reinterpret_cast<HWND>(1);
+        gameForeground = timerAvailable = true;
+        rejectAt = -1;
     }
     for (const HRESULT result : {S_OK, E_FAIL})
     {

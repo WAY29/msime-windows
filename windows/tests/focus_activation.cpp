@@ -32,6 +32,7 @@ struct ITfContext
 
 using WPARAM = unsigned;
 constexpr int VK_TAB = 9, VK_SHIFT = 16, VK_CONTROL = 17, VK_MENU = 18, S_OK = 0;
+constexpr int VK_BACK = 8, VK_RETURN = 13, VK_DELETE = 46, VK_PRIOR = 33, VK_DOWN = 40, VK_ESCAPE = 27;
 int heldModifier = 0;
 int GetKeyState(int key)
 {
@@ -82,6 +83,18 @@ struct CMetasequoiaIME
     bool _IsDeferredKeyReplayCurrent(uint64_t, uint64_t, ITfContext *) const;
     bool _IsKeyEditTargetCurrent(uint64_t, ITfContext *, uint64_t) const;
     bool _PassThroughGameKey(WPARAM);
+    bool pendingGameText = false;
+    int gameFlushes = 0;
+    void _CancelPendingGameText()
+    {
+        pendingGameText = false;
+    }
+    void _RunPendingGameText(bool finish)
+    {
+        if (finish && pendingGameText)
+            ++gameFlushes;
+        pendingGameText = false;
+    }
     bool _shiftHotkeyArmed = true, _backspaceHoldArmed = true;
     bool _pCandidateListUIPresenter = false;
     std::vector<int> _deferredKeyDowns;
@@ -330,8 +343,13 @@ int main()
     Global::GameCompatMode = false;
     CHECK(!service._PassThroughGameKey(VK_TAB));
     Global::GameCompatMode = true;
-    CHECK(!service._PassThroughGameKey('A'));
+    service.pendingGameText = true;
+    CHECK(!service._PassThroughGameKey('A') && service.pendingGameText);
+    CHECK(!service._PassThroughGameKey(VK_RETURN) && service.gameFlushes == 1);
+    service.pendingGameText = true;
+    CHECK(!service._PassThroughGameKey(VK_SHIFT) && service.pendingGameText);
     CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
+    CHECK(!service.pendingGameText && service.gameFlushes == 1);
     CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
     CHECK(!service._shiftHotkeyArmed && !service._backspaceHoldArmed);
     service._localSessionResetPending = false;

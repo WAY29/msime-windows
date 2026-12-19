@@ -1448,6 +1448,72 @@ HRESULT CMetasequoiaIME::_AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *
     return S_OK;
 }
 
+void CMetasequoiaIME::_CancelPendingGameText()
+{
+    if (!_pendingGameText.context)
+        return;
+    KillTimer(_msgWndHandle, TIMER_GAME_TEXT);
+    ITfContext *context = _pendingGameText.context;
+    _pendingGameText = {};
+    context->Release();
+}
+
+void CMetasequoiaIME::_RunPendingGameText(bool finish)
+{
+    if (!_pendingGameText.context)
+        return;
+    const ULONGLONG age = GetTickCount64() - _pendingGameText.postedAt;
+    if (!finish && age == 0)
+        return;
+
+    KillTimer(_msgWndHandle, TIMER_GAME_TEXT);
+    PendingGameText pending = std::move(_pendingGameText);
+    _pendingGameText = {};
+    // A stalled game may have switched logical editors without changing its HWND.
+    if (age > 250 || !_PostGameText(pending.window, pending.context, pending.focusToken, pending.text, finish))
+        DebugTsfIssue47(L"game-text-cancelled", 0, 0, 0, 0, 0, -1, _IsComposing(), 0, S_FALSE, 0);
+    pending.context->Release();
+}
+
+bool CMetasequoiaIME::_PostGameText(HWND window, ITfContext *context, uint64_t focusToken, std::wstring_view text,
+                                    bool finish)
+{
+    const uint64_t epoch = _CaptureCompositionEpoch();
+    const uint64_t generation = _deferredKeyFocusGeneration;
+    // An overlay may coalesce identical WM_CHARs within a tick. Split before the first
+    // repeated UTF-16 unit, keeping a surrogate pair in the same batch.
+    size_t end = text.size();
+    if (!finish && _msgWndHandle)
+    {
+        for (size_t i = 1; i < text.size(); ++i)
+        {
+            if (text.substr(0, i).find(text[i]) != std::wstring_view::npos)
+            {
+                end = i - (IS_LOW_SURROGATE(text[i]) && IS_HIGH_SURROGATE(text[i - 1]) ? 1 : 0);
+                break;
+            }
+        }
+    }
+    size_t i = 0;
+    for (; i < text.size(); ++i)
+    {
+        if (!_IsKeyEditTargetCurrent(focusToken, context, 0) || !_IsCompositionEpochCurrent(epoch) ||
+            generation != _deferredKeyFocusGeneration || _pendingGameText.context ||
+            !CandidateUiLessPolicy::IsGameTextWindow(window))
+            return false;
+        if (i == end && SetTimer(_msgWndHandle, TIMER_GAME_TEXT, USER_TIMER_MINIMUM, nullptr))
+        {
+            context->AddRef();
+            _pendingGameText = {window, context, focusToken, GetTickCount64(), std::wstring(text.substr(i))};
+            break;
+        }
+        if (!::PostMessageW(window, WM_CHAR, text[i], 1))
+            return false;
+    }
+    MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), i));
+    return true;
+}
+
 //+---------------------------------------------------------------------------
 //
 // _AddCharAndFinalize
@@ -1489,13 +1555,21 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
         const std::wstring_view text(pstrAddString->Get(), pstrAddString->GetLength());
         if (std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == 0x7f; }))
             return S_FALSE;
-        for (wchar_t unit : text)
+        if (!current())
+            return S_FALSE;
+        if (_pendingGameText.context)
         {
-            if (!current() || !::PostMessageW(window, WM_CHAR, unit, 1))
-                return S_FALSE;
+            if (_pendingGameText.context == pContext && _pendingGameText.window == window &&
+                _pendingGameText.focusToken == token && GetTickCount64() - _pendingGameText.postedAt <= 250)
+            {
+                _pendingGameText.text.append(text);
+                return S_OK;
+            }
+            _CancelPendingGameText();
         }
-        MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), text.size()));
-        return current() ? S_OK : S_FALSE;
+        if (!_PostGameText(window, pContext, token, text, false) || !current())
+            return S_FALSE;
+        return S_OK;
     }
 
     _voiceCompositionActive = false;

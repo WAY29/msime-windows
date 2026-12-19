@@ -8,6 +8,11 @@ from generate_reconnect_fixture import extract_body
 
 composition, keys, output = map(Path, sys.argv[1:])
 generated = "// Generated from production voice ownership paths; do not edit.\n"
+source = composition.read_text(encoding="utf-8")
+for name in ("void CMetasequoiaIME::_CancelPendingGameText", "void CMetasequoiaIME::_RunPendingGameText",
+             "bool CMetasequoiaIME::_PostGameText"):
+    start = source.index(name + "(")
+    generated += source[start:source.index("{", start)] + extract_body(source, name + "(") + "\n"
 for path, names in (
     (composition, ("_AddComposingAndChar", "_AddCharAndFinalize", "_InsertTextToComposition",
                    "_CommitGameCandidate", "_CommitCandidateText")),

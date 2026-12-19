@@ -890,7 +890,17 @@ bool CMetasequoiaIME::_PassThroughGameKey(WPARAM key)
     const bool switching = key == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000) &&
                            !(GetKeyState(VK_MENU) & 0x8000);
     if (!switching && IsNamedpipeThreadFocused())
+    {
+        // Editing the host's text must not leave a suffix for after Return or Backspace.
+        // Shift alone may still turn into Shift+Tab. Never flush into an overlay transition.
+        if (key == VK_RETURN || key == VK_BACK || key == VK_DELETE || key == VK_TAB ||
+            (key >= VK_PRIOR && key <= VK_DOWN))
+            _RunPendingGameText(true);
+        else if (key == VK_ESCAPE)
+            _CancelPendingGameText();
         return false;
+    }
+    _CancelPendingGameText();
     DebugTsfIssue47(switching ? L"game-field-switch" : L"game-background", 0, 0, 0, 0, 0, 0, _IsComposing(), 0, S_OK,
                     _CaptureCompositionEpoch());
     if (!_localSessionResetPending.load(std::memory_order_acquire) &&
