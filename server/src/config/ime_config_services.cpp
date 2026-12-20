@@ -7,6 +7,7 @@
 #include <shared_mutex>
 #include <string>
 #include "config/ai_provider.h"
+#include "ai/ai_candidate_position.h"
 #include "ai/chat_request_params.h"
 #include "cloud/bilibili_translation.h"
 #include "voice-input/voice_providers.h"
@@ -198,6 +199,8 @@ bool SetConfiguredVoiceInputBool(const std::string &key, bool value)
         target = &VoiceInputConfig::doubao_enable_punc;
     else if (key == "doubao_enable_ddc")
         target = &VoiceInputConfig::doubao_enable_ddc;
+    else if (key == "doubao_enable_nonstream")
+        target = &VoiceInputConfig::doubao_enable_nonstream;
     else if (key == "notification_sound")
     {
         // Accept settings pages from older installations during a rolling update.
@@ -609,6 +612,8 @@ static bool ApplyAiAssistantString(const std::string &key, const std::string &va
         return false;
     if (key == "json_mode" && !ChatCompletions::IsValidJsonMode(value))
         return false;
+    if (key == "candidate_position" && !AiAssistant::IsValidCandidatePositionSetting(value))
+        return false;
     if (key == "provider")
     {
         const std::string provider = VoiceInput::NormalizeProviderId(value);
@@ -717,6 +722,8 @@ static bool ApplyAiAssistantString(const std::string &key, const std::string &va
         target = &g_ai_assistant.thinking;
     else if (key == "json_mode")
         target = &g_ai_assistant.json_mode;
+    else if (key == "candidate_position")
+        target = &g_ai_assistant.candidate_position;
     else if (key == "prompt_custom_1")
         target = &g_ai_assistant.prompt_custom_1;
     else if (key == "prompt_custom_2")

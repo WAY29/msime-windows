@@ -3,16 +3,23 @@
 
 #include "config/credential_protection.h"
 #include "config/ime_config.h"
+#include "config/ime_config_internal.h"
 #include "global/globals.h"
+#include "ai/ai_candidate_position.h"
+#include "ipc/candidate_selection_policy.h"
 
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 namespace
 {
@@ -89,6 +96,28 @@ std::string ReadText(const std::filesystem::path &path)
     return std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 }
 } // namespace
+
+TEST_CASE(first_candidate_appearance_round_trips_independently)
+{
+    const auto profile = MakeProfileRoot() / L"选中候选外观";
+    const auto data = profile / L"metasequoiaime";
+    SeedTemplate(data);
+    ScopedConfigLocation config(profile);
+    InitImeConfig();
+    REQUIRE_EQ(GetConfiguredFirstCandidateTextColor(), std::string("auto"));
+    REQUIRE(GetConfiguredFirstCandidateBackground());
+    REQUIRE(SetConfiguredCandidateTextColor("#007AFF"));
+    REQUIRE(SetConfiguredFirstCandidateTextColor("#FF3300"));
+    REQUIRE(!SetConfiguredFirstCandidateTextColor("#FF33"));
+    REQUIRE(SetConfiguredFirstCandidateBackground(false));
+    InitImeConfig();
+    REQUIRE_EQ(GetConfiguredCandidateTextColor(), std::string("#007AFF"));
+    REQUIRE_EQ(GetConfiguredFirstCandidateTextColor(), std::string("#FF3300"));
+    REQUIRE(!GetConfiguredFirstCandidateBackground());
+    REQUIRE(SetConfiguredFirstCandidateTextColor("auto"));
+    REQUIRE(SetConfiguredFirstCandidateBackground(true));
+    REQUIRE(SetConfiguredCandidateTextColor("auto"));
+}
 
 // 五笔调频（frequency_adjustment.wubi_mode）独立于拼音调频，出厂关闭。这个键必须写在出厂模板里：
 // 升级时按模板重建配置，模板里没有的键会被丢掉，用户改过的值就静默回到默认。
@@ -381,22 +410,262 @@ TEST_CASE(config_reload_detects_a_change_that_keeps_the_same_timestamp)
         InitImeConfig();
         REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
         const auto stamp = fs::last_write_time(config_path);
+        const auto original_size = fs::file_size(config_path);
+        const std::string original_text = ReadText(config_path);
+        std::string edited_text = original_text;
+        const auto schema_position = edited_text.find("schema = \"quanpin\"");
+        REQUIRE(schema_position != std::string::npos);
+        edited_text.replace(schema_position, std::string("schema = \"quanpin\"").size(), "schema = \"zhuyin\" ");
+        REQUIRE_EQ(edited_text.size(), original_text.size());
 
-        // 模拟「两次写入落在同一个时间刻度」：内容换成双拼，但修改时间保持原样。
-        // 服务端的 300ms 轮询靠 ReloadImeConfigIfChanged 判断有没有变，这时如果只看时间戳
-        // 就会认为没变，表现为切换输入方案要重启才生效。
-        WriteText(config_path, "[input]\nschema = \"shuangpin\"\n");
+        // Keep the size and write time stable while changing the file in place.
+        WriteText(config_path, edited_text);
         fs::last_write_time(config_path, stamp);
         REQUIRE(fs::last_write_time(config_path) == stamp);
+        REQUIRE_EQ(fs::file_size(config_path), original_size);
 
+        bool reloaded = false;
+        for (int attempt = 0; attempt < 200 && !reloaded; ++attempt)
+        {
+            reloaded = ReloadImeConfigIfChanged();
+            if (!reloaded)
+                Sleep(10);
+        }
+        REQUIRE(reloaded);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Zhuyin);
+
+        // An atomic replacement can keep both values while changing the file identity.
+        const fs::path replacement = data_dir / L"config.next.toml";
+        WriteText(replacement, original_text);
+        fs::last_write_time(replacement, stamp);
+        REQUIRE(
+            MoveFileExW(replacement.c_str(), config_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+        REQUIRE(fs::last_write_time(config_path) == stamp);
+        REQUIRE_EQ(fs::file_size(config_path), original_size);
         REQUIRE(ReloadImeConfigIfChanged());
-        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Shuangpin);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
 
         // 内容确实没再变时不能每次都当成变了，否则轮询会退化成每次全量重载。
         REQUIRE(!ReloadImeConfigIfChanged());
         REQUIRE(!ReloadImeConfigIfChanged());
     }
 
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(config_reload_uses_periodic_hash_after_a_missed_notification)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"reload-missed-notification";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+        const std::string original_text = ReadText(config_path);
+        std::string edited_text = original_text;
+        const auto schema_position = edited_text.find("schema = \"quanpin\"");
+        REQUIRE(schema_position != std::string::npos);
+        edited_text.replace(schema_position, std::string("schema = \"quanpin\"").size(), "schema = \"zhuyin\" ");
+        REQUIRE_EQ(edited_text.size(), original_text.size());
+        WriteText(config_path, edited_text);
+
+        // The test keeps the old hash and hides the changed file identity.
+        ime_config_detail::SimulateMissedConfigNotificationForTesting();
+        REQUIRE(ReloadImeConfigIfChanged());
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Zhuyin);
+        REQUIRE(!ReloadImeConfigIfChanged());
+    }
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(config_reload_ignores_writes_to_other_files_in_the_data_directory)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"reload-ignores-neighbours";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        // 初始化本身可能写过 config.toml，先把那次写入留下的通知消化掉再开始计数。
+        Sleep(20);
+        REQUIRE(!ReloadImeConfigIfChanged());
+
+        // 配置目录就是数据目录：打字时用户词库、统计库的 -wal 一直在写。
+        // 这些写入不能让轮询去整读 config.toml（#1689 的打字期变体）。
+        const auto hash_reads = ime_config_detail::ConfigHashReadsForTesting();
+        const auto load_reads = ime_config_detail::ConfigLoadReadsForTesting();
+        for (int round = 0; round < 20; ++round)
+        {
+            {
+                std::ofstream wal(data_dir / L"msime_user.db-wal", std::ios::binary | std::ios::app);
+                wal << "page " << round << '\n';
+            }
+            WriteText(data_dir / L"clipboard_history.json", "[" + std::to_string(round) + "]");
+            Sleep(5);
+            REQUIRE(!ReloadImeConfigIfChanged());
+        }
+        REQUIRE_EQ(ime_config_detail::ConfigHashReadsForTesting(), hash_reads);
+        REQUIRE_EQ(ime_config_detail::ConfigLoadReadsForTesting(), load_reads);
+
+        // 过滤只滤掉别的文件：config.toml 自己变了照样立刻捡起来。
+        WriteText(config_path, "[input]\nschema = \"shuangpin\"\n");
+        bool reloaded = false;
+        for (int attempt = 0; attempt < 200 && !reloaded; ++attempt)
+        {
+            reloaded = ReloadImeConfigIfChanged();
+            if (!reloaded)
+                Sleep(10);
+        }
+        REQUIRE(reloaded);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Shuangpin);
+    }
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(config_reload_does_not_reread_a_broken_config_until_it_changes)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"reload-broken-config";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+
+        // 手改出语法错误：第一次轮询会读一遍并解析失败，之后文件不动就不该再读。
+        WriteText(config_path, "[input\nschema = \"shuangpin\"\n");
+        const auto load_reads = ime_config_detail::ConfigLoadReadsForTesting();
+        for (int round = 0; round < 10; ++round)
+        {
+            REQUIRE(!ReloadImeConfigIfChanged());
+            Sleep(5);
+        }
+        REQUIRE_EQ(ime_config_detail::ConfigLoadReadsForTesting(), load_reads + 1);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+
+        // 修好之后照常生效。
+        WriteText(config_path, "[input]\nschema = \"shuangpin\"\n");
+        bool reloaded = false;
+        for (int attempt = 0; attempt < 200 && !reloaded; ++attempt)
+        {
+            reloaded = ReloadImeConfigIfChanged();
+            if (!reloaded)
+                Sleep(10);
+        }
+        REQUIRE(reloaded);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Shuangpin);
+    }
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(config_reload_serializes_concurrent_pollers_during_replacement)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"reload-concurrent-pollers";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    const fs::path replacement = data_dir / L"config.next.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        WriteText(config_path, "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+
+        constexpr int rounds = 12;
+        std::atomic<int> ready{0};
+        std::atomic<int> reloads{0};
+        std::atomic<int> writer_error{0};
+        std::atomic<bool> start{false};
+        std::atomic<bool> stop{false};
+        auto poll = [&] {
+            ready.fetch_add(1);
+            while (!start.load())
+                std::this_thread::yield();
+            while (!stop.load())
+            {
+                if (ReloadImeConfigIfChanged())
+                    reloads.fetch_add(1);
+                else
+                    Sleep(1);
+            }
+        };
+        std::thread first(poll);
+        std::thread second(poll);
+        std::thread writer([&] {
+            while (ready.load() != 2)
+                std::this_thread::yield();
+            start.store(true);
+            for (int round = 0; round < rounds; ++round)
+            {
+                const char *schema = round % 2 == 0 ? "zhuyin" : "quanpin";
+                {
+                    std::ofstream output(replacement, std::ios::binary | std::ios::trunc);
+                    output << "[input]\nschema = \"" << schema << "\"\n";
+                    if (!output)
+                    {
+                        writer_error.store(1);
+                        break;
+                    }
+                }
+                bool replaced = false;
+                for (int attempt = 0; attempt < 1000 && !replaced; ++attempt)
+                {
+                    replaced = MoveFileExW(replacement.c_str(), config_path.c_str(),
+                                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+                    if (!replaced)
+                        Sleep(1);
+                }
+                if (!replaced)
+                {
+                    writer_error.store(2);
+                    break;
+                }
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (reloads.load() < round + 1 && std::chrono::steady_clock::now() < deadline)
+                    Sleep(1);
+                if (reloads.load() < round + 1)
+                {
+                    writer_error.store(3);
+                    break;
+                }
+            }
+            Sleep(50);
+            stop.store(true);
+        });
+        writer.join();
+        first.join();
+        second.join();
+        REQUIRE_EQ(writer_error.load(), 0);
+        REQUIRE_EQ(reloads.load(), rounds);
+        REQUIRE(GetConfiguredActiveInputScheme() == SchemeType::Quanpin);
+    }
     fs::remove_all(unique_root, ec);
 }
 
@@ -521,6 +790,31 @@ TEST_CASE(trilingual_runtime_language_preserves_preferences_without_writing_conf
         REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("raw"));
         REQUIRE(SetActiveInputMode("chinese"));
         REQUIRE_EQ(GlobalSettings::getTsfPreeditStyle(), std::string("pinyin"));
+
+        // With the cycle off, Ctrl+Shift+R is the only way back: turning it off,
+        // here or in the settings process, drops its runtime language.
+        REQUIRE(SetConfiguredTrilingualCycleEnabled(false));
+        REQUIRE(SetConfiguredJapaneseShortcutEnabled(true));
+        REQUIRE(SetActiveInputMode("japanese", true));
+        REQUIRE(SetConfiguredCandidateFontSize(17));
+        InvalidateImeConfigWriteTime();
+        REQUIRE(ReloadImeConfigIfChanged());
+        REQUIRE_EQ(GetActiveInputMode(), std::string("japanese"));
+        REQUIRE(SetConfiguredJapaneseShortcutEnabled(false));
+        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
+
+        REQUIRE(SetConfiguredJapaneseShortcutEnabled(true));
+        REQUIRE(SetActiveInputMode("japanese", true));
+        external_config = ReadText(config_path);
+        const auto shortcut_position = external_config.find("toggle_japanese_ctrl_shift_r = true");
+        REQUIRE(shortcut_position != std::string::npos);
+        external_config.replace(shortcut_position, std::string("toggle_japanese_ctrl_shift_r = true").size(),
+                                "toggle_japanese_ctrl_shift_r = false");
+        WriteText(config_path, external_config);
+        InvalidateImeConfigWriteTime();
+        REQUIRE(ReloadImeConfigIfChanged());
+        REQUIRE(!GetConfiguredJapaneseShortcutEnabled());
+        REQUIRE_EQ(GetActiveInputMode(), std::string("chinese"));
     }
 
     fs::remove_all(unique_root, ec);
@@ -1375,6 +1669,238 @@ TEST_CASE(shipped_template_carries_smart_punctuation_conversion_keys)
     REQUIRE(!parsed["input"]["smart_punctuation_repeat_to_chinese"].value_or(true));
 }
 
+// 中英文数字间自动加空格：默认关（显式开启），模板缺键回落默认，逐键往返落盘，
+// 出厂模板（安装包分发的那份）必须携带这个键，否则升级合并会静默丢弃用户改过的值。
+TEST_CASE(chinese_ascii_spacing_default_round_trip_and_template)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root =
+        test::TempRoot() / (L"msime-中英文加空格测试-" + std::to_wstring(GetCurrentProcessId()));
+    const fs::path local_app_data = unique_root / L"profile";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+        InitImeConfig();
+        REQUIRE(!GetConfiguredChineseAsciiSpacing());
+
+        SeedTemplate(data_dir);
+        InitImeConfig();
+        REQUIRE(!GetConfiguredChineseAsciiSpacing());
+
+        WriteText(data_dir / L"config.toml", "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        REQUIRE(!GetConfiguredChineseAsciiSpacing());
+
+        REQUIRE(SetConfiguredChineseAsciiSpacing(true));
+        REQUIRE(GetConfiguredChineseAsciiSpacing());
+        InitImeConfig();
+        REQUIRE(GetConfiguredChineseAsciiSpacing());
+        REQUIRE(ReadText(data_dir / L"config.toml").find("chinese_ascii_spacing = true") != std::string::npos);
+
+        REQUIRE(SetConfiguredChineseAsciiSpacing(false));
+        REQUIRE(!GetConfiguredChineseAsciiSpacing());
+
+        // 词条内部也加空格：独立的键，同样默认关、往返落盘。
+        REQUIRE(!GetConfiguredChineseAsciiSpacingWithinWord());
+        REQUIRE(SetConfiguredChineseAsciiSpacingWithinWord(true));
+        InitImeConfig();
+        REQUIRE(GetConfiguredChineseAsciiSpacingWithinWord());
+        REQUIRE(ReadText(data_dir / L"config.toml").find("chinese_ascii_spacing_within_word = true") !=
+                std::string::npos);
+        REQUIRE(SetConfiguredChineseAsciiSpacingWithinWord(false));
+        REQUIRE(!GetConfiguredChineseAsciiSpacingWithinWord());
+
+        // 发给 TSF 的开关只跟主开关走。
+        REQUIRE(FormatChineseAsciiSpacingWorkerPayload() == L"0");
+        REQUIRE(SetConfiguredChineseAsciiSpacing(true));
+        REQUIRE(FormatChineseAsciiSpacingWorkerPayload() == L"1");
+        REQUIRE(SetConfiguredChineseAsciiSpacing(false));
+    }
+
+    fs::remove_all(unique_root, ec);
+
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+    const auto parsed = toml::parse(installed);
+    REQUIRE(!parsed["input"]["chinese_ascii_spacing"].value_or(true));
+    REQUIRE(!parsed["input"]["chinese_ascii_spacing_within_word"].value_or(true));
+}
+
+// 二三候选键：三组默认都关、可以同时开、往返落盘；发给 TSF 的载荷按方案算（全拼的单引号要另开，日语和注音一律关）；
+// 出厂模板必须带着这些键，否则升级合并会静默丢弃用户改过的值。
+TEST_CASE(second_third_candidate_keys_default_round_trip_payload_and_template)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = test::TempRoot() / (L"msime-二三候选键测试-" + std::to_wstring(GetCurrentProcessId()));
+    const fs::path local_app_data = unique_root / L"profile";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+        InitImeConfig();
+        REQUIRE(!GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(!GetConfiguredSecondThirdShift());
+        REQUIRE(!GetConfiguredSecondThirdCtrl());
+        REQUIRE(!GetConfiguredQuanpinQuoteSelectsThird());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+
+        SeedTemplate(data_dir);
+        InitImeConfig();
+        REQUIRE(!GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+
+        WriteText(data_dir / L"config.toml", "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+
+        // 全拼：分号选第二，单引号仍是隔音符，另开开关后才选第三。
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(true));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"1");
+        REQUIRE(SetConfiguredQuanpinQuoteSelectsThird(true));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"3");
+
+        // 多选：三组同时开，载荷是各位之和；关掉其中一组只去掉那一组。
+        REQUIRE(SetConfiguredSecondThirdShift(true));
+        REQUIRE(SetConfiguredSecondThirdCtrl(true));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"?");
+        InitImeConfig();
+        REQUIRE(GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(GetConfiguredSecondThirdShift());
+        REQUIRE(GetConfiguredSecondThirdCtrl());
+        REQUIRE(GetConfiguredQuanpinQuoteSelectsThird());
+        const std::string saved = ReadText(data_dir / L"config.toml");
+        REQUIRE(saved.find("second_third_semicolon_quote = true") != std::string::npos);
+        REQUIRE(saved.find("second_third_shift = true") != std::string::npos);
+        REQUIRE(saved.find("second_third_ctrl = true") != std::string::npos);
+        REQUIRE(saved.find("quanpin_quote_selects_third = true") != std::string::npos);
+
+        REQUIRE(SetConfiguredQuanpinQuoteSelectsThird(false));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"=");
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(false));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"<");
+        REQUIRE(SetConfiguredSecondThirdShift(false));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"8");
+        REQUIRE(SetConfiguredSecondThirdShift(true));
+        REQUIRE(SetConfiguredSecondThirdCtrl(false));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"4");
+        REQUIRE(SetConfiguredSecondThirdShift(false));
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+
+        // 双拼、五笔的单引号不是隔音符，分号单引号两个都生效，也能和 Shift 一起开。
+        WriteText(data_dir / L"config.toml",
+                  "[input]\nschema = \"shuangpin\"\nsecond_third_semicolon_quote = true\nsecond_third_shift = true\n");
+        InitImeConfig();
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"7");
+        WriteText(data_dir / L"config.toml", "[input]\nschema = \"wubi\"\nsecond_third_semicolon_quote = true\n");
+        InitImeConfig();
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"3");
+
+        // 注音有自己的选字表；日语模式有自己的候选键：都不发。
+        WriteText(data_dir / L"config.toml",
+                  "[input]\nschema = \"zhuyin\"\nsecond_third_shift = true\nsecond_third_ctrl = true\n");
+        InitImeConfig();
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+        WriteText(data_dir / L"config.toml", "[input]\nmode = \"japanese\"\nschema = \"quanpin\"\n"
+                                             "second_third_semicolon_quote = true\nsecond_third_ctrl = true\n");
+        InitImeConfig();
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+    }
+
+    fs::remove_all(unique_root, ec);
+
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+    const auto parsed = toml::parse(installed);
+    REQUIRE(!parsed["input"]["second_third_semicolon_quote"].value_or(true));
+    REQUIRE(!parsed["input"]["second_third_shift"].value_or(true));
+    REQUIRE(!parsed["input"]["second_third_ctrl"].value_or(true));
+    REQUIRE(!parsed["input"]["quanpin_quote_selects_third"].value_or(true));
+}
+
+// 「; 与 '」与分号辅助码引导键互斥：只在分号真的是生效的引导键时才算冲突；后改的一方赢；手改配置两边都开时
+// 双拼下分号归引导键。
+TEST_CASE(second_third_semicolon_excludes_semicolon_helpcode_leader)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root =
+        test::TempRoot() / (L"msime-二三候选分号互斥测试-" + std::to_wstring(GetCurrentProcessId()));
+    const fs::path local_app_data = unique_root / L"profile";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+        InitImeConfig();
+        // 双拼，末尾辅助码紧跟式（默认）：分号勾着末尾引导键但不生效，不算冲突，两边都留着。
+        WriteText(data_dir / L"config.toml", "[input]\nschema = \"shuangpin\"\n[helpcode]\nshuangpin_helpcode = true\n"
+                                             "shuangpin_helpcode_direct = true\n"
+                                             "shuangpin_helpcode_trigger_semicolon = true\n");
+        InitImeConfig();
+        REQUIRE(!IsConfiguredSemicolonHelpcodeLeaderInUse());
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(true));
+        REQUIRE(GetConfiguredShuangpinHelpcodeTriggerSemicolon());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"3");
+
+        // 末尾辅助码切成引导键式，分号成了生效的引导键：「; 与 '」被取消。
+        REQUIRE(SetConfiguredShuangpinHelpcodeDirect(false));
+        REQUIRE(IsConfiguredSemicolonHelpcodeLeaderInUse());
+        REQUIRE(!GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"0");
+
+        // 反过来勾上「; 与 '」：撤下分号引导键，哪怕它是末尾唯一的引导键。
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(true));
+        REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerSemicolon());
+        REQUIRE(!IsConfiguredSemicolonHelpcodeLeaderInUse());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"3");
+        InitImeConfig();
+        REQUIRE(GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(!GetConfiguredShuangpinHelpcodeTriggerSemicolon());
+
+        // 把分号重新分给末尾引导键：又轮到「; 与 '」让位；反引号不受影响。
+        REQUIRE(SetConfiguredShuangpinHelpcodeTriggerBacktick(true));
+        REQUIRE(GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(SetConfiguredShuangpinHelpcodeTriggerSemicolon(true));
+        REQUIRE(!GetConfiguredSecondThirdSemicolonQuote());
+
+        // 句中引导键式：分号分给句中一侧同样互斥，勾「; 与 '」只撤句中那一边。
+        REQUIRE(SetConfiguredShuangpinHelpcodeDirect(true));
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(true));
+        REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeEnabled(true));
+        REQUIRE(GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(SetConfiguredShuangpinMidSentenceHelpcodeSemicolon(true));
+        REQUIRE(!GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(SetConfiguredSecondThirdSemicolonQuote(true));
+        REQUIRE(!GetConfiguredShuangpinMidSentenceHelpcodeSemicolon());
+
+        // 手改配置两边都开：双拼下分号归引导键，单引号照旧；全拼不受双拼辅助码影响。
+        WriteText(data_dir / L"config.toml",
+                  "[input]\nschema = \"shuangpin\"\nsecond_third_semicolon_quote = true\n[helpcode]\n"
+                  "shuangpin_helpcode = true\nshuangpin_helpcode_direct = false\n"
+                  "shuangpin_helpcode_trigger_semicolon = true\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredSecondThirdSemicolonQuote());
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"2");
+        WriteText(data_dir / L"config.toml",
+                  "[input]\nschema = \"wubi\"\nsecond_third_semicolon_quote = true\n[helpcode]\n"
+                  "shuangpin_helpcode = true\nshuangpin_helpcode_direct = false\n"
+                  "shuangpin_helpcode_trigger_semicolon = true\n");
+        InitImeConfig();
+        REQUIRE(FormatCandidateSelectKeysWorkerPayload() == L"3");
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
 // 顿号自定义：\ 和 / 默认都出顿号，至少留一个（setter 拒绝关掉最后一个，手改成两个都关时按默认读），
 // 往返落盘，出厂模板带着两个键。
 TEST_CASE(enumeration_comma_keys_default_and_keep_at_least_one)
@@ -1571,6 +2097,59 @@ TEST_CASE(statistics_retention_defaults_forever_and_round_trips)
     fs::remove_all(unique_root, ec);
 }
 
+// 竖排固定高度的屏幕比例：两份模板都带这个键（否则升级合并时用户调过的高度会被丢弃），
+// 缺键和越界回退到默认，setter 拒绝越界、按千分之一精度落盘并在重读后保持。
+TEST_CASE(candidate_window_fixed_height_ratio_defaults_validates_and_round_trips)
+{
+    namespace fs = std::filesystem;
+    const fs::path installed_path(MSIME_DEFAULT_CONFIG_PATH);
+    const fs::path working_path =
+        installed_path.parent_path().parent_path().parent_path() / "server/assets/config/config.toml";
+    for (const fs::path &path : {installed_path, working_path})
+    {
+        std::ifstream input(path, std::ios::binary);
+        REQUIRE(static_cast<bool>(input));
+        const std::string text((std::istreambuf_iterator<char>(input)), {});
+        const auto parsed = toml::parse(text);
+        REQUIRE(parsed["appearance"]["candidate_window_fixed_height_ratio"].value<double>().has_value());
+        REQUIRE(parsed["appearance"]["candidate_window_fixed_height_ratio"].value_or(0.0) ==
+                kCandidateWindowFixedHeightRatioDefault);
+    }
+
+    const fs::path unique_root = MakeProfileRoot();
+    const fs::path local_app_data = unique_root / L"本地";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+        InitImeConfig();
+        REQUIRE(GetConfiguredCandidateWindowFixedHeightRatio() == kCandidateWindowFixedHeightRatioDefault);
+
+        WriteText(data_dir / L"config.toml", "[appearance]\ncandidate_window_fixed_height = true\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredCandidateWindowFixedHeightRatio() == kCandidateWindowFixedHeightRatioDefault);
+
+        WriteText(data_dir / L"config.toml", "[appearance]\ncandidate_window_fixed_height_ratio = 0.9\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredCandidateWindowFixedHeightRatio() == kCandidateWindowFixedHeightRatioDefault);
+
+        const std::string before_invalid_set = ReadText(data_dir / L"config.toml");
+        REQUIRE(!SetConfiguredCandidateWindowFixedHeightRatio(0.1));
+        REQUIRE(!SetConfiguredCandidateWindowFixedHeightRatio(0.8));
+        REQUIRE_EQ(ReadText(data_dir / L"config.toml"), before_invalid_set);
+
+        // 滑块拖出来的浮点尾巴只存千分之一精度。
+        REQUIRE(SetConfiguredCandidateWindowFixedHeightRatio(0.4251));
+        REQUIRE(ReadText(data_dir / L"config.toml").find("candidate_window_fixed_height_ratio = 0.425") !=
+                std::string::npos);
+        InitImeConfig();
+        REQUIRE(GetConfiguredCandidateWindowFixedHeightRatio() == 0.425);
+    }
+    fs::remove_all(unique_root, ec);
+}
+
 // 设置窗口驻留时长：出厂模板必须带这个键（否则升级合并时用户的选择会被丢弃），
 // 缺键和非法值回退到 off（关闭即退出），合法值能落盘并在重读后保持。
 TEST_CASE(settings_window_linger_defaults_off_and_round_trips)
@@ -1624,6 +2203,46 @@ TEST_CASE(settings_window_linger_defaults_off_and_round_trips)
 }
 
 // 设置窗口启动动画：出厂模板必须带这个键（否则升级合并时用户的选择会被丢弃），
+// 设置窗口繁体显示：出厂模板里有这个键且默认关闭，打开后能落盘并在重读后保持。
+TEST_CASE(settings_traditional_defaults_off_and_round_trips)
+{
+    {
+        std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+        REQUIRE(static_cast<bool>(input));
+        const std::string installed((std::istreambuf_iterator<char>(input)), {});
+        const auto parsed = toml::parse(installed);
+        REQUIRE(parsed["appearance"]["settings_traditional"].is_boolean());
+        REQUIRE(!parsed["appearance"]["settings_traditional"].value_or(true));
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot();
+    const fs::path local_app_data = unique_root / L"本地";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+
+        InitImeConfig();
+        REQUIRE(!GetConfiguredSettingsTraditional());
+
+        REQUIRE(SetConfiguredSettingsTraditional(true));
+        REQUIRE(GetConfiguredSettingsTraditional());
+        InitImeConfig();
+        REQUIRE(GetConfiguredSettingsTraditional());
+
+        REQUIRE(SetConfiguredSettingsTraditional(false));
+        InitImeConfig();
+        REQUIRE(!GetConfiguredSettingsTraditional());
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
 // 缺键时默认开启，关闭后能落盘并在重读后保持。
 TEST_CASE(settings_launch_animation_defaults_on_and_round_trips)
 {
@@ -1726,6 +2345,140 @@ TEST_CASE(floating_toolbar_auto_hide_defaults_and_round_trips)
             REQUIRE(GetConfiguredFloatingToolbarAutoHide());
             REQUIRE_EQ(GetConfiguredFloatingToolbarAutoHideDelay(), seconds);
         }
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
+// 悬浮工具栏位置（#1418）：两个模板都带空数组（没有记录 = 右下角默认位置），拖动后写入的
+// [x, y] 重启能读回来，负坐标（主屏左侧或上方的副屏）也照样保存；格式不对的值一律当作没有记录。
+TEST_CASE(floating_toolbar_position_defaults_empty_and_round_trips)
+{
+    {
+        std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+        REQUIRE(static_cast<bool>(input));
+        const std::string installed((std::istreambuf_iterator<char>(input)), {});
+        const auto working_path =
+            std::filesystem::path(MSIME_DEFAULT_CONFIG_PATH).parent_path().parent_path().parent_path() /
+            "server/assets/config/config.toml";
+        std::ifstream development(working_path, std::ios::binary);
+        REQUIRE(static_cast<bool>(development));
+        const std::string working((std::istreambuf_iterator<char>(development)), {});
+        for (const std::string *text : {&installed, &working})
+        {
+            const auto parsed = toml::parse(*text);
+            const toml::array *position = parsed["general"]["floating_toolbar_position"].as_array();
+            REQUIRE(position != nullptr);
+            REQUIRE(position->empty());
+        }
+    }
+
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot();
+    const fs::path local_app_data = unique_root / L"本地";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+
+        int x = 0;
+        int y = 0;
+        InitImeConfig();
+        REQUIRE(!GetConfiguredFloatingToolbarPosition(x, y));
+
+        for (const auto &[saved_x, saved_y] : {std::pair{1650, 980}, std::pair{-1720, -300}})
+        {
+            REQUIRE(SetConfiguredFloatingToolbarPosition(saved_x, saved_y));
+            InitImeConfig();
+            REQUIRE(GetConfiguredFloatingToolbarPosition(x, y));
+            REQUIRE_EQ(x, saved_x);
+            REQUIRE_EQ(y, saved_y);
+        }
+
+        for (const char *malformed :
+             {"[]", "[1]", "[1, 2, 3]", "[1, \"2\"]", "[1.5, 2]", "\"1,2\"", "[99999999999, 2]"})
+        {
+            WriteText(data_dir / L"config.toml",
+                      std::string("[general]\nfloating_toolbar_position = ") + malformed + "\n");
+            InitImeConfig();
+            REQUIRE(!GetConfiguredFloatingToolbarPosition(x, y));
+        }
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(floating_toolbar_handwriting_defaults_off_in_both_templates)
+{
+    std::ifstream input(MSIME_DEFAULT_CONFIG_PATH, std::ios::binary);
+    REQUIRE(static_cast<bool>(input));
+    const std::string installed((std::istreambuf_iterator<char>(input)), {});
+    const auto working_path =
+        std::filesystem::path(MSIME_DEFAULT_CONFIG_PATH).parent_path().parent_path().parent_path() /
+        "server/assets/config/config.toml";
+    std::ifstream development(working_path, std::ios::binary);
+    REQUIRE(static_cast<bool>(development));
+    const std::string working((std::istreambuf_iterator<char>(development)), {});
+    for (const std::string *text : {&installed, &working})
+    {
+        const auto parsed = toml::parse(*text);
+        REQUIRE(!parsed["general"]["floating_toolbar_handwriting"].value_or(true));
+    }
+}
+
+TEST_CASE(floating_toolbar_handwriting_item_defaults_off_and_round_trips)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot();
+    const fs::path local_app_data = unique_root / L"本地";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+
+        WriteText(data_dir / L"config.toml", "[general]\n");
+        InitImeConfig();
+        REQUIRE(!GetConfiguredFloatingToolbarItems().handwriting);
+
+        REQUIRE(SetConfiguredFloatingToolbarItemEnabled("screen_keyboard", true));
+        REQUIRE(SetConfiguredFloatingToolbarItemEnabled("settings", false));
+        REQUIRE(SetConfiguredFloatingToolbarItemEnabled("handwriting", true));
+        REQUIRE(GetConfiguredFloatingToolbarItems().handwriting);
+        REQUIRE(toml::parse(ReadText(data_dir / L"config.toml"))["general"]["floating_toolbar_handwriting"].value_or(
+            false));
+
+        InitImeConfig();
+        REQUIRE(GetConfiguredFloatingToolbarItems().handwriting);
+        REQUIRE(GetConfiguredFloatingToolbarItems().screen_keyboard);
+        REQUIRE(!GetConfiguredFloatingToolbarItems().settings);
+        REQUIRE(GetConfiguredFloatingToolbarItems().fullwidth);
+        REQUIRE(GetConfiguredFloatingToolbarItems().punctuation);
+        REQUIRE(GetConfiguredFloatingToolbarItems().character_set);
+        REQUIRE(GetConfiguredFloatingToolbarItems().emoji);
+
+        REQUIRE(SetConfiguredFloatingToolbarItemEnabled("handwriting", false));
+        REQUIRE(!toml::parse(ReadText(data_dir / L"config.toml"))["general"]["floating_toolbar_handwriting"].value_or(
+            true));
+        InitImeConfig();
+        REQUIRE(!GetConfiguredFloatingToolbarItems().handwriting);
+        REQUIRE(GetConfiguredFloatingToolbarItems().screen_keyboard);
+        REQUIRE(!GetConfiguredFloatingToolbarItems().settings);
+
+        WriteText(data_dir / L"config.toml", "[general]\nfloating_toolbar_handwriting = true\n");
+        InitImeConfig();
+        REQUIRE(GetConfiguredFloatingToolbarItems().handwriting);
+
+        WriteText(data_dir / L"config.toml", "[general]\n");
+        InitImeConfig();
+        REQUIRE(!GetConfiguredFloatingToolbarItems().handwriting);
     }
 
     fs::remove_all(unique_root, ec);
@@ -1848,6 +2601,113 @@ TEST_CASE(credentials_are_stored_encrypted_and_plaintext_is_migrated)
         WriteText(config_path, text);
         InitImeConfig();
         REQUIRE(GetConfiguredTencentTmt().secret_key.empty());
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(ai_candidate_position_defaults_validates_and_round_trips)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"ai-candidate-position";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        WriteText(config_path, "[ai_assistant]\nenabled = true\n");
+        InitImeConfig();
+        REQUIRE_EQ(GetConfiguredAiAssistant().candidate_position, std::string("page_end"));
+        for (const std::string value : {"\"bogus\"", "\"Second\"", "\"\"", "3"})
+        {
+            WriteText(config_path, "[ai_assistant]\ncandidate_position = " + value + "\n");
+            InitImeConfig();
+            REQUIRE_EQ(GetConfiguredAiAssistant().candidate_position, std::string("page_end"));
+        }
+        const auto before_invalid_set = ReadText(config_path);
+        REQUIRE(!SetConfiguredAiAssistantString("candidate_position", "bogus"));
+        REQUIRE_EQ(GetConfiguredAiAssistant().candidate_position, std::string("page_end"));
+        REQUIRE_EQ(ReadText(config_path), before_invalid_set);
+        for (const char *value : {"second", "page_end"})
+        {
+            REQUIRE(SetConfiguredAiAssistantString("candidate_position", value));
+            REQUIRE_EQ(GetConfiguredAiAssistant().candidate_position, std::string(value));
+            REQUIRE_EQ(toml::parse(ReadText(config_path))["ai_assistant"]["candidate_position"].value_or(std::string()),
+                       std::string(value));
+            InitImeConfig();
+            REQUIRE_EQ(GetConfiguredAiAssistant().candidate_position, std::string(value));
+        }
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
+TEST_CASE(english_placement_takes_the_ai_position_and_page_settings_from_config)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = MakeProfileRoot() / L"english-placement-settings";
+    const fs::path data_dir = unique_root / L"metasequoiaime";
+    const fs::path config_path = data_dir / L"config.toml";
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    fs::create_directories(data_dir, ec);
+    REQUIRE(!ec);
+
+    {
+        ScopedConfigLocation location(unique_root);
+        for (const std::string value : {"page_end", "second"})
+        {
+            WriteText(config_path, "[ai_assistant]\ncandidate_position = \"" + value +
+                                       "\"\n[general]\ncn_en_mixed_input_first_page_count = 2\n");
+            InitImeConfig();
+            const auto placement = FanyImeIpc::EnglishPlacementFromSettings(
+                GetConfiguredAiAssistant().candidate_position, GetConfiguredCandidatePageSize(),
+                GetConfiguredEnglishMixedInputFirstPageCount());
+            const auto expected =
+                value == "page_end" ? AiAssistant::CandidatePosition::PageEnd : AiAssistant::CandidatePosition::Second;
+            REQUIRE(placement.ai_position == expected);
+            REQUIRE_EQ(placement.first_page_count, size_t{2});
+            REQUIRE_EQ(placement.page_size,
+                       static_cast<size_t>((std::max)(GetConfiguredCandidatePageSize() - 1, 1)) + 1);
+        }
+    }
+
+    fs::remove_all(unique_root, ec);
+}
+
+// 离开时清除未选词的拼音：出厂模板里有这个键且默认关（拼音留在原处）；设置页打开后写进文件，重读仍是开；
+// 手写的配置缺这个键时按关处理。
+TEST_CASE(discard_spelling_on_blur_defaults_off_and_persists)
+{
+    namespace fs = std::filesystem;
+    const fs::path unique_root = test::TempRoot() / (L"msime-离开清拼音测试-" + std::to_wstring(GetCurrentProcessId()));
+    const fs::path local_app_data = unique_root / L"profile";
+    const fs::path data_dir = local_app_data / L"metasequoiaime";
+
+    std::error_code ec;
+    fs::remove_all(unique_root, ec);
+    SeedTemplate(data_dir);
+
+    {
+        ScopedConfigLocation local_app_data_env(local_app_data);
+
+        InitImeConfig();
+        REQUIRE(!GetConfiguredDiscardSpellingOnBlurEnabled());
+        REQUIRE(ReadText(data_dir / L"config.toml").find("discard_spelling_on_blur = false") != std::string::npos);
+
+        REQUIRE(SetConfiguredDiscardSpellingOnBlurEnabled(true));
+        REQUIRE(GetConfiguredDiscardSpellingOnBlurEnabled());
+        REQUIRE(ReadText(data_dir / L"config.toml").find("discard_spelling_on_blur = true") != std::string::npos);
+        InitImeConfig();
+        REQUIRE(GetConfiguredDiscardSpellingOnBlurEnabled());
+
+        WriteText(data_dir / L"config.toml", "[input]\nschema = \"quanpin\"\n");
+        InitImeConfig();
+        REQUIRE(!GetConfiguredDiscardSpellingOnBlurEnabled());
     }
 
     fs::remove_all(unique_root, ec);

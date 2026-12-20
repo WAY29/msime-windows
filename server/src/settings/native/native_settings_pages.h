@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Page builders of the Direct2D settings window, one per sidebar entry. They were ported
@@ -19,6 +20,14 @@
 // and the model's message listeners.
 namespace native_settings
 {
+// 选文件对话框的结果。paths 与 unresolved 都为空表示用户取消了。
+struct PickedFiles
+{
+    std::vector<std::wstring> paths;
+    // 选中了但取不到文件系统路径的项：调用方要把它们算进失败，不能让它们悄悄从批次里消失。
+    size_t unresolved = 0;
+};
+
 // Services the window offers to pages.
 class HostServices
 {
@@ -26,6 +35,12 @@ class HostServices
     virtual ~HostServices() = default;
     virtual HWND Hwnd() const = 0;
     virtual msimeui::Window *Window() const = 0;
+    // 设置页唯一的选文件入口：词库导入要一次选多个。
+    // 默认实现就是「取消」，测试宿主不必为了编译而实现一个永远用不上的对话框。
+    virtual PickedFiles PickFiles(const std::wstring &title, const wchar_t *filterName, const wchar_t *filterPattern)
+    {
+        return {};
+    }
     // `.dict-toast`: bottom-center of the content area, hides after a few seconds.
     virtual void ShowToast(const std::wstring &message, bool success = true) = 0;
     // `confirmDialog()`: modal with a cancel and a danger button.
@@ -95,18 +110,36 @@ std::vector<DropdownOption> NumberOptions(int first, int last, const wchar_t *su
 std::wstring Widen(const std::string &text);
 std::string Narrow(const std::wstring &text);
 
+// 分号与双拼辅助码引导键（native_page_helpcode.cpp）。分号当生效的引导键时与二三候选的「; 与 '」互斥，宿主
+// 同样维护这条规则（IsConfiguredSemicolonHelpcodeLeaderInUse），页面这边只是让本地快照立即跟上。
+struct SemicolonLeaderUse
+{
+    bool end = false; // 末尾引导键在用且分给了分号
+    bool mid = false; // 句中引导键式开着且分给了分号
+    // 撤下分号后末尾一个引导键都不剩，末尾辅助码随之不生效。
+    bool lastEndKey = false;
+    bool Any() const
+    {
+        return end || mid;
+    }
+};
+SemicolonLeaderUse SemicolonHelpcodeLeaderUse(const SettingsModel &model);
+// 撤下分号的引导键用途（上面在用的那一边）。
+void ReleaseSemicolonHelpcodeLeader(SettingsModel &model);
+
 using PageFactory = VisualPtr (*)(PageContext &context);
 
 struct PageInfo
 {
-    const char *id;       // data-target of the sidebar item
-    const wchar_t *title; // sidebar label
-    const wchar_t *icon;  // assets/sidebar/<icon>
+    const char *id;        // page id, also what --about / --voice and NavigateTo name
+    const wchar_t *title;  // sidebar label
+    std::string_view icon; // sidebar icon markup (native_settings_icons.h)
+    const wchar_t *group;  // sidebar group heading the page sits under
     PageFactory build;
 };
 
-// Sidebar order, as in partials/sidebar.html except that 输入 now comes before 外观. The
-// first entry is the page the window opens on.
+// Sidebar order and grouping of the design reference (输入 / 个性化 / 工具 / 数据 / 支持 / 其他).
+// The first entry is the page the window opens on.
 const std::vector<PageInfo> &Pages();
 
 VisualPtr BuildAppearancePage(PageContext &context);

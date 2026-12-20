@@ -14,6 +14,15 @@ target_link_libraries(test_native_settings_controls PRIVATE msimeui Boost::local
     nlohmann_json::nlohmann_json)
 add_test(NAME native_settings_controls COMMAND test_native_settings_controls)
 
+add_executable(test_host_pointer_dispatch
+    portable/main.cpp
+    src/test_host_pointer_dispatch.cpp
+    ../src/window/host_pointer_dispatch.cpp)
+target_include_directories(test_host_pointer_dispatch PRIVATE "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/src")
+target_compile_definitions(test_host_pointer_dispatch PRIVATE NOMINMAX=1)
+target_link_libraries(test_host_pointer_dispatch PRIVATE msimeui)
+add_test(NAME host_pointer_dispatch COMMAND test_host_pointer_dispatch)
+
 add_executable(test_voice_control_dispatch src/test_voice_control_dispatch.cpp
     ../src/ipc/voice_control_dispatch.cpp)
 target_include_directories(test_voice_control_dispatch PRIVATE ../src "${MSIME_ENGINE_DIR}")
@@ -55,14 +64,24 @@ target_compile_features(test_local_asr PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr PRIVATE NOMINMAX UNICODE _UNICODE)
 add_test(NAME local_asr COMMAND test_local_asr)
 
-# 本地语音模型安装器：网络会话换成总是失败的桩，覆盖导入识别、错误态与删除；解压用系统 tar.exe。
-add_executable(test_local_asr_download src/test_local_asr_download.cpp ../src/settings/local_asr_download.cpp)
+# 本地语音模型安装器：网络会话换成总是失败的桩，覆盖导入识别、错误态与删除；解压走进程内 bz2。
+add_executable(test_local_asr_download src/test_local_asr_download.cpp ../src/settings/local_asr_download.cpp
+    ../src/settings/bz2_tar.cpp ../src/settings/archive_path.cpp)
 target_include_directories(test_local_asr_download PRIVATE ../src "${MSIME_REPO_ROOT}")
 target_compile_features(test_local_asr_download PRIVATE cxx_std_17)
 target_compile_definitions(test_local_asr_download PRIVATE NOMINMAX UNICODE _UNICODE)
-target_link_libraries(test_local_asr_download PRIVATE CURL::libcurl ole32)
+target_link_libraries(test_local_asr_download PRIVATE CURL::libcurl BZip2::BZip2 ole32)
 add_test(NAME local_asr_download COMMAND test_local_asr_download)
 set_tests_properties(local_asr_download PROPERTIES TIMEOUT 60)
+
+# 模型包解压器：现场造 tar.bz2 固件，覆盖成员筛选、路径安全、预算、长名与链接物化。
+add_executable(test_bz2_tar src/test_bz2_tar.cpp ../src/settings/bz2_tar.cpp ../src/settings/archive_path.cpp)
+target_include_directories(test_bz2_tar PRIVATE ../src)
+target_compile_features(test_bz2_tar PRIVATE cxx_std_17)
+target_compile_definitions(test_bz2_tar PRIVATE NOMINMAX UNICODE _UNICODE)
+target_link_libraries(test_bz2_tar PRIVATE BZip2::BZip2)
+add_test(NAME bz2_tar COMMAND test_bz2_tar)
+set_tests_properties(bz2_tar PROPERTIES TIMEOUT 120)
 
 # 输入法图标：ICO 校验、Register.cpp 认的文件名和导入图片的 WIC 转换；提权写系统目录的那半不在这里跑。
 add_executable(test_profile_icon src/test_profile_icon.cpp ../src/settings/profile_icon.cpp)
@@ -102,7 +121,9 @@ set_tests_properties(thread_priority PROPERTIES SKIP_RETURN_CODE 77)
 set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/benchmark_model_path.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/benchmark_keystroke.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_date_time_query.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_layout_limits.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_v_mode_query.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_emoji_query.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_kaomoji_query.cpp"
@@ -116,6 +137,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_quanpin_scheme.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_wubi.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_japanese_romaji.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_zhuyin_keys.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_shuangpin_query.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_engine_shuangpin_session.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_caret_prefix_input_session.cpp"
@@ -124,6 +146,8 @@ set(TEST_SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/src/english/windows_spell_checker.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_english_candidate_text_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_mixed_english_placement.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_candidate_position.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_original_input_candidate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_translation_gloss.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_default_config_credentials.cpp"
     "${CMAKE_SOURCE_DIR}/src/cloud/translation_gloss.cpp"
@@ -178,6 +202,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_mixed_candidates_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_pages.cpp"
     "${CMAKE_SOURCE_DIR}/src/ipc/event_listener_task_class.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ipc/date_time_input_key.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_input_cadence.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_sentence_association_options.cpp"
     "${CMAKE_SOURCE_DIR}/src/session/input_cadence.cpp"
@@ -186,6 +211,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_wheel_paging.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_view_model.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_text_policy.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_chinese_ascii_spacing_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_wubi_code_hint_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_traditional_region_policy.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_traditional_variant_order_policy.cpp"
@@ -201,6 +227,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_providers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_vendor.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_provider_store.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_ai_assistant_optional_token.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_reasoning_strip.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_voice_batch_protocol.cpp"
     "${CMAKE_SOURCE_DIR}/src/voice-input/voice_batch_protocol.cpp"
@@ -267,6 +294,8 @@ set(TEST_SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/src/config/ime_config_toolbar.cpp"
     "${CMAKE_SOURCE_DIR}/src/config/ime_config_write.cpp"
     "${CMAKE_SOURCE_DIR}/src/session/engine_input_session.cpp"
+    "${CMAKE_SOURCE_DIR}/src/session/model_path_cache.cpp"
+    "${CMAKE_SOURCE_DIR}/src/session/session_factory.cpp"
     "${CMAKE_SOURCE_DIR}/src/utils/common_utils.cpp"
     "${CMAKE_SOURCE_DIR}/src/utils/hanzi_pinyin.cpp"
     "${CMAKE_SOURCE_DIR}/src/utils/ime_paths.cpp"
@@ -293,6 +322,7 @@ set(TEST_SOURCE_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_user_data_backup.cpp"
     "${CMAKE_SOURCE_DIR}/src/settings/user_data_backup.cpp"
     "${CMAKE_SOURCE_DIR}/src/settings/zip_archive.cpp"
+    "${CMAKE_SOURCE_DIR}/src/settings/archive_path.cpp"
     # 传输层：SigV4 用 AWS 官方测试向量离线验证，URL 与响应头解析用纯函数覆盖。
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_remote_store.cpp"
     "${CMAKE_SOURCE_DIR}/src/settings/remote_store_common.cpp"
@@ -328,6 +358,7 @@ target_include_directories(${TEST_EXECUTABLE_NAME}
 target_compile_definitions(${TEST_EXECUTABLE_NAME}
     PRIVATE
     MSIME_AI_ASSISTANT_TEST
+    MSIME_CONFIG_TEST_HOOKS
     "MSIME_DEFAULT_CONFIG_PATH=\"${CMAKE_SOURCE_DIR}/../installer/default_config/config.default.toml\""
     "MSIME_CUSTOM_SHUANGPIN_EXAMPLE_PATH=\"${CMAKE_SOURCE_DIR}/../docs/custom-shuangpin.example.toml\""
     "MSIME_DICTIONARY_REPLAY_EXE=\"$<TARGET_FILE:${DICTIONARY_REPLAY_EXECUTABLE_NAME}>\""
@@ -381,6 +412,9 @@ set(SETTINGS_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_page_build.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_dictionary_panel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_search_field.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_api_credential_optional_token.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_settings_ai_custom_token.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/test_candidate_scene_overflow.cpp"
 )
 foreach(_source IN LISTS _settings_sources)
     if(_source MATCHES "settings_app\\.cpp$" OR NOT _source MATCHES "\\.cpp$")
@@ -393,6 +427,7 @@ add_executable(MetasequoiaImeSettingsUiTests ${SETTINGS_UI_TEST_SOURCES})
 target_include_directories(MetasequoiaImeSettingsUiTests PRIVATE "${CMAKE_BINARY_DIR}/vcpkg_installed/x64-windows/include")
 target_link_libraries(MetasequoiaImeSettingsUiTests PRIVATE
     msimeui
+    OpenCC::OpenCC
     MetasequoiaIme::Engine
     fmt::fmt
     Boost::locale
@@ -403,6 +438,8 @@ target_link_libraries(MetasequoiaImeSettingsUiTests PRIVATE
     cpp-pinyin::cpp-pinyin
     CURL::libcurl
     ZLIB::ZLIB
+    # 设置程序自己的源文件被整体编进这个目标，所以 local_asr_download.cpp 带的 bz2 解码也要一起链。
+    BZip2::BZip2
     ${MSIME_ZSTD_TARGET}
     bcrypt
     wintrust
@@ -413,6 +450,7 @@ target_link_libraries(MetasequoiaImeSettingsUiTests PRIVATE
     d2d1
     dwrite
     shell32
+    ws2_32
 )
 add_test(NAME MetasequoiaImeSettingsUiTests COMMAND MetasequoiaImeSettingsUiTests)
 

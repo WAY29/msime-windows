@@ -487,6 +487,7 @@ void CandidateSkinScene::Build(bool horizontal, bool pageArrows, bool expandPane
                 callbacks_.pageArrow(part == msimeui::PagerArrows::Part::Next);
         });
     }
+    pagerBelowList_ = false;
     if (expandBody_)
     {
         // 候选行已经放在展开区里了。
@@ -500,7 +501,10 @@ void CandidateSkinScene::Build(bool horizontal, bool pageArrows, bool expandPane
         // 竖排时箭头是列表下方单独的一矮行，靠右。
         body_->AddChild(list_);
         if (pager_)
+        {
             body_->AddChild(pager_);
+            pagerBelowList_ = true;
+        }
     }
     msimeui::Brush brush;
     brush.fill = D2D1::ColorF(0x202020);
@@ -641,6 +645,8 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     appearance.fontSize = fontSize;
     appearance.labelFontSize = fontSize * tokens.labelScale;
     appearance.annotationFontSize = fontSize;
+    appearance.translationFontFamily = settings.translationFontFamily;
+    appearance.translationFontSize = settings.translationFontSize;
     appearance.contentPadLeft = tokens.itemPadLeft;
     appearance.contentPadRight = tokens.itemPadRight;
     // itemExtraHeight 上下各半：横排翻译换到第二行时从下半段内边距上方开始，内边距留在翻译下面。
@@ -686,6 +692,8 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
         preedit_->SetMargin(preeditMargin);
     }
     appearance.textColor = palette.candidateText;
+    appearance.pinnedTextColor = tokens.pinnedText.a > 0.001f ? tokens.pinnedText : tokens.accent;
+    appearance.rowPinnedTextSelected = tokens.rowPinnedTextSelected;
     appearance.labelColor = tokens.number;
     appearance.annotationColor = palette.candidateText;
     appearance.translationColor = tokens.translation;
@@ -695,6 +703,8 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     appearance.rowTranslationSecondarySelected = tokens.rowTranslationPosSelected;
     appearance.rowTranslationDelimiterSelected = tokens.rowTranslationSeparatorSelected;
     appearance.rowFillSelected = tokens.selected;
+    appearance.firstTextColor = ParseCandidateCssColor(settings.firstTextColor, D2D1::ColorF(0, 0.0f));
+    appearance.firstBackground = settings.firstBackground;
     appearance.rowFillHover = tokens.hover;
     appearance.rowFillPressed = tokens.selected;
     appearance.rowTextSelected = tokens.rowTextSelected;
@@ -784,6 +794,9 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
         // 网格没有选中项：列表内部的选中下标总落在某一格上，不关掉的话那一格（通常是第一格）
         // 永远按选中态画，悬停高亮就出不来。
         gridAppearance.selectable = false;
+        // 网格不可选中，选中候选的颜色和底色开关在这里不起作用，显式复位免得误读。
+        gridAppearance.firstTextColor = D2D1::ColorF(0, 0.0f);
+        gridAppearance.firstBackground = true;
         gridAppearance.rowFillPressed = tokens.hover;
         gridAppearance.showSelectedBar = false;
         gridAppearance.outerCornerRadius = 0.0f;
@@ -967,6 +980,18 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     result.tokens = tokens;
     result.palette = palette;
     return result;
+}
+
+float CandidateSkinScene::ListVisibleBottom() const
+{
+    if (!body_)
+        return 0.0f;
+    // body_ 在卡片内容区里，自己的高度被截到了内容区以内；列表和它下面的箭头行却按各自的完整高度排。
+    const msimeui::RectF body = body_->GetBounds();
+    float bottom = body.y + body.height;
+    if (pagerBelowList_ && pager_)
+        bottom -= pager_->GetBounds().height + kCandidateBodyRowSpacingDip;
+    return bottom;
 }
 
 void CandidateSkinScene::SetDecorationCandidates(const std::vector<PageWord> &page, size_t selectedIndex)

@@ -1,7 +1,11 @@
+#include "../candidate_select_keys.h"
+#include "../character_width.h"
+#include "../chinese_ascii_spacing.h"
 #include "../date_time_input.h"
 #include "../direct_helpcode.h"
 #include "../enumeration_comma.h"
 #include "../ipc_negotiation.h"
+#include "../long_commit_text.h"
 #include "../mid_sentence_helpcode.h"
 #include "../paging_helpcode.h"
 #include "../trilingual_input.h"
@@ -67,9 +71,23 @@ int main()
     CHECK((FanyImeProtocol::Negotiate(FanyImeProtocol::Hello(7, 124), rCapabilities).capabilities &
            FanyImeProtocol::TemporaryJapaneseLongVowel) == 0);
     CHECK(FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged == 36);
+    CHECK(FanyImeCharacterWidth::ToFullWidth(L"") == L"");
+    CHECK(FanyImeCharacterWidth::ToFullWidth(L"aZ0 !~") == L"ａＺ０　！～");
+    CHECK(FanyImeCharacterWidth::FullWidth(L' ') == L'　');
+    CHECK(FanyImeCharacterWidth::ToFullWidth(L"か「」〜") == L"か「」〜");
+    CHECK(FanyImeTemporaryJapanese::JapaneseMark(L'~') == L'〜');
+    CHECK(FanyImeTemporaryJapanese::CandidatePunctuation(0, L'~') == L'〜');
+    CHECK(FanyImeTemporaryJapanese::JapaneseMark(L'〜') == L'〜');
     CHECK(FanyImeWorkerReplyType::UpdateInstallerReady == 40);
     CHECK(FanyImeWorkerReplyType::InsertVoiceText == 43);
-    CHECK(FanyImeWorkerReplyType::MaxKnown == FanyImeWorkerReplyType::PagingHelpcodeKeysChanged);
+    CHECK(FanyImeWorkerReplyType::PagingHelpcodeKeysChanged == 44);
+    CHECK(FanyImeWorkerReplyType::ZhuyinSchemeChanged == 46);
+    CHECK(FanyImeWorkerReplyType::ZhuyinCandidateListOpenChanged == 47);
+    CHECK(FanyImeWorkerReplyType::DateTimeModeChanged == 48);
+    CHECK(FanyImeWorkerReplyType::DiscardSpellingOnBlurChanged == 49);
+    CHECK(FanyImeWorkerReplyType::ChineseAsciiSpacingChanged == 50);
+    CHECK(FanyImeWorkerReplyType::CandidateSelectKeysChanged == 51);
+    CHECK(FanyImeWorkerReplyType::MaxKnown == FanyImeWorkerReplyType::CandidateSelectKeysChanged);
     // ServerCompositionCancel is optional: an unversioned hello or a client without the bit never gets it.
     CHECK(FanyImeProtocol::ServerCompositionCancel == (1u << 9));
     CHECK((FanyImeProtocol::ServerCompositionCancel & FanyImeProtocol::RequiredCapabilities) == 0);
@@ -82,12 +100,21 @@ int main()
         CHECK((FanyImeProtocol::Negotiate(FanyImeProtocol::Hello(7, 126), cancelCapabilities).capabilities &
                FanyImeProtocol::ServerCompositionCancel) == 0);
     }
-    for (wchar_t payload = L'0'; payload <= L'3'; ++payload)
+    for (const wchar_t payload : FanyImeTemporaryJapanese::PayloadAlphabet)
     {
         CHECK(FanyImeTemporaryJapanese::IsValidPayload(payload));
         CHECK(FanyImeTemporaryJapanese::ToPayload(FanyImeTemporaryJapanese::FromPayload(payload)) == payload);
     }
-    CHECK(!FanyImeTemporaryJapanese::IsValidPayload(L'4'));
+    const auto unitCaps = FanyImeProtocol::Capabilities | FanyImeProtocol::JapaneseUnitEditing;
+    const auto unitHello = FanyImeProtocol::Hello(7, 128, unitCaps);
+    CHECK((FanyImeProtocol::Negotiate(unitHello, unitCaps).capabilities & FanyImeProtocol::JapaneseUnitEditing) != 0);
+    CHECK((FanyImeProtocol::Negotiate(unitHello).capabilities & FanyImeProtocol::JapaneseUnitEditing) == 0);
+    const auto layout = FanyImeProtocol::JapaneseKanaLayout;
+    const auto layoutCaps = FanyImeProtocol::Capabilities | layout;
+    const auto layoutHello = FanyImeProtocol::Hello(7, 127, layoutCaps);
+    CHECK((FanyImeProtocol::Negotiate(layoutHello, layoutCaps).capabilities & layout) != 0);
+    CHECK((FanyImeProtocol::Negotiate(layoutHello).capabilities & layout) == 0);
+    CHECK(!FanyImeTemporaryJapanese::IsValidPayload(L'O'));
     CHECK(!FanyImeTemporaryJapanese::IsValidPayload(L'/'));
     CHECK(FanyImePipeEventType::HideCaretState == 16);
     CHECK(FanyImePipeEventType::HideCaretState != FanyImePipeEventType::HideCandidateWnd);
@@ -165,7 +192,14 @@ int main()
           0); // old client/new server
     CHECK(FanyImeReplyType::CompositionRestored == 14);
     CHECK(FanyImeReplyType::TrilingualCycle == 15);
-    CHECK(FanyImeReplyType::MaxKnown == FanyImeReplyType::TrilingualCycle);
+    CHECK(FanyImeReplyType::CommitLongText == 16);
+    CHECK(FanyImeReplyType::NormalVerbatim == 17);
+    CHECK(FanyImeReplyType::MaxKnown == FanyImeReplyType::NormalVerbatim);
+    CHECK(FanyImeProtocol::LongCommitText == (1u << 20));
+    CHECK(FanyImeProtocol::VerbatimCandidate == (1u << 21));
+    CHECK(FanyImeLongCommitText::kBaseNormal == FanyImeReplyType::Normal);
+    CHECK(FanyImeLongCommitText::kBaseCommitExactText == FanyImeReplyType::CommitExactText);
+    CHECK(FanyImeLongCommitText::kBaseNormalVerbatim == FanyImeReplyType::NormalVerbatim);
     CHECK(FanyImeReplyType::TransportUnavailable > FanyImeReplyType::MaxKnown);
 
     const auto cycleCapabilities = FanyImeProtocol::Capabilities | FanyImeProtocol::TrilingualCycle;
@@ -281,7 +315,124 @@ int main()
     CHECK(FanyImeWorkerReplyType::UpdateInstallerReady == 40);
     CHECK(FanyImeWorkerReplyType::DirectHelpcodeEndTriggerChanged == 41);
     CHECK(FanyImeWorkerReplyType::CancelComposition == 42);
+    CHECK(FanyImeWorkerReplyType::InsertVoiceText == 43);
     CHECK(FanyImeWorkerReplyType::PagingHelpcodeKeysChanged == 44);
+    CHECK(FanyImeWorkerReplyType::ZhuyinSchemeChanged == 46);
+    CHECK(FanyImeWorkerReplyType::ZhuyinCandidateListOpenChanged == 47);
+    // 45 是已撤掉的 UiLanguageChanged，不复用；日期时间模式的同步排在注音之后。
+    CHECK(FanyImeWorkerReplyType::DateTimeModeChanged == 48);
+    // 49 是离开时清除未选词拼音的开关；中英文间加空格的同步是 50。
+    CHECK(FanyImeWorkerReplyType::DiscardSpellingOnBlurChanged == 49);
+    CHECK(FanyImeWorkerReplyType::ChineseAsciiSpacingChanged == 50);
+    // 二三候选键的同步是 51。
+    CHECK(FanyImeWorkerReplyType::CandidateSelectKeysChanged == 51);
+    CHECK(FanyImeWorkerReplyType::MaxKnown == FanyImeWorkerReplyType::CandidateSelectKeysChanged);
+    {
+        // 二三候选键：设置值 → 生效的键 → 载荷，两侧对同一颗键算出同一个序号。
+        namespace Keys = FanyImeCandidateSelectKeys;
+        using Keys::Selection;
+        CHECK(Keys::FlagsFor(Selection{}, true) == 0u);
+        CHECK(Keys::FlagsFor(Selection{true, false, false}, true) == (Keys::kSemicolon | Keys::kQuote));
+        // 全拼没另开单引号时只留分号：单引号仍是隔音符。
+        CHECK(Keys::FlagsFor(Selection{true, false, false}, false) == Keys::kSemicolon);
+        CHECK(Keys::FlagsFor(Selection{false, true, false}, false) == Keys::kShift &&
+              Keys::FlagsFor(Selection{false, false, true}, true) == Keys::kControl);
+        // 三组可以同时开。
+        CHECK(Keys::FlagsFor(Selection{true, true, true}, true) == Keys::kAll);
+        CHECK(Keys::FlagsFor(Selection{true, false, true}, false) == (Keys::kSemicolon | Keys::kControl));
+        CHECK(Keys::ModifierReleaseKey(Keys::kShift | Keys::kControl, true, false) == Keys::kVkLShift &&
+              Keys::ModifierReleaseKey(Keys::kShift | Keys::kControl, false, true) == Keys::kVkRControl);
+        CHECK(Keys::PayloadFor<wchar_t>(0) == L'0' && Keys::PayloadFor<wchar_t>(Keys::kAll) == L'?');
+        for (unsigned flags = 0; flags <= Keys::kAll; ++flags)
+        {
+            CHECK(Keys::IsValidPayload(Keys::PayloadFor<wchar_t>(flags)));
+            CHECK(Keys::FlagsFromPayload(Keys::PayloadFor<wchar_t>(flags)) == flags);
+            CHECK(Keys::FlagsFromPayload(Keys::PayloadFor<char>(flags)) == flags);
+        }
+        // 不认识的载荷当成全关：TSF 不会因为一帧坏数据开始吃键。
+        CHECK(!Keys::IsValidPayload(L'@') && Keys::FlagsFromPayload(L'@') == 0u && Keys::FlagsFromPayload(L'/') == 0u);
+        // 键位与字符都要对上：Shift+; 打出 ':'，Shift+' 打出 '"'，都不是选词键。
+        CHECK(Keys::SlotForKey(0xBAu, ';') == 1 && Keys::SlotForKey(0xDEu, '\'') == 2);
+        CHECK(Keys::SlotForKey(0xBAu, ':') == -1 && Keys::SlotForKey(0xDEu, '"') == -1);
+        CHECK(Keys::SlotForKey('2', '2') == -1 && Keys::SlotForKey(0x10u, 0) == -1);
+        CHECK(Keys::SlotForKey(0xA0u, 0) == 1 && Keys::SlotForKey(0xA1u, 0) == 2);
+        CHECK(Keys::SlotForKey(0xA2u, 0) == 1 && Keys::SlotForKey(0xA3u, 0) == 2);
+        CHECK(Keys::DigitForKey(0xBAu, ';') == '2' && Keys::DigitForKey(0xDEu, '\'') == '3');
+        CHECK(Keys::DigitForKey(0xA1u, 0) == '3' && Keys::DigitForKey(0xBAu, ':') == 0u);
+        CHECK(Keys::IsEnabledCharacterKey(Keys::kSemicolon, 0xBAu, ';') &&
+              !Keys::IsEnabledCharacterKey(Keys::kSemicolon, 0xDEu, '\'') &&
+              Keys::IsEnabledCharacterKey(Keys::kSemicolon | Keys::kQuote, 0xDEu, '\''));
+        CHECK(!Keys::IsEnabledCharacterKey(Keys::kShift, 0xBAu, ';') &&
+              !Keys::IsEnabledCharacterKey(Keys::kAll, 0xA0u, 0));
+        CHECK(Keys::ModifierReleaseKey(Keys::kShift, true, false) == 0xA0u &&
+              Keys::ModifierReleaseKey(Keys::kShift, true, true) == 0xA1u &&
+              Keys::ModifierReleaseKey(Keys::kShift, false, true) == 0u);
+        CHECK(Keys::ModifierReleaseKey(Keys::kControl, false, false) == 0xA2u &&
+              Keys::ModifierReleaseKey(Keys::kControl, false, true) == 0xA3u &&
+              Keys::ModifierReleaseKey(Keys::kSemicolon | Keys::kQuote, true, false) == 0u);
+    }
+    {
+        // 中英文间加空格：TSF 处理上屏文字与文档的交界，Server 处理同一次上屏内部。
+        namespace Spacing = FanyImeChineseAsciiSpacing;
+        using Spacing::CharClass;
+        CHECK(Spacing::Classify(U'中') == CharClass::Han && Spacing::Classify(U'〇') == CharClass::Han &&
+              Spacing::Classify(0x20BB7) == CharClass::Han && Spacing::Classify(U'a') == CharClass::AsciiAlnum &&
+              Spacing::Classify(U'Z') == CharClass::AsciiAlnum && Spacing::Classify(U'7') == CharClass::AsciiAlnum);
+        // 全角字母数字、标点、空格、假名都是 Other：挨着它们不补。
+        CHECK(Spacing::Classify(U'Ａ') == CharClass::Other && Spacing::Classify(U'３') == CharClass::Other &&
+              Spacing::Classify(U'，') == CharClass::Other && Spacing::Classify(U' ') == CharClass::Other &&
+              Spacing::Classify(U'か') == CharClass::Other && Spacing::Classify(U'_') == CharClass::Other);
+        CHECK(Spacing::NeedsSpace(CharClass::Han, CharClass::AsciiAlnum) &&
+              Spacing::NeedsSpace(CharClass::AsciiAlnum, CharClass::Han) &&
+              !Spacing::NeedsSpace(CharClass::Han, CharClass::Han) &&
+              !Spacing::NeedsSpace(CharClass::AsciiAlnum, CharClass::AsciiAlnum) &&
+              !Spacing::NeedsSpace(CharClass::Other, CharClass::Han));
+        // 宽字符的首尾类别：代理对（扩展 B 的 𠮷）算一个汉字，落单的代理项是 Other。
+        const std::u16string surrogate = u"\U00020BB7";
+        CHECK(Spacing::FirstClass(surrogate.data(), surrogate.size()) == CharClass::Han &&
+              Spacing::LastClass(surrogate.data(), surrogate.size()) == CharClass::Han);
+        CHECK(Spacing::FirstClass(surrogate.data(), 1) == CharClass::Other &&
+              Spacing::LastClass(surrogate.data() + 1, 1) == CharClass::Other);
+        const std::wstring python = L"Python";
+        CHECK(Spacing::FirstClass(python.data(), python.size()) == CharClass::AsciiAlnum &&
+              Spacing::FirstClass(python.data(), 0) == CharClass::Other);
+        // 左边：文档读得到就用文档；文档到头不补；读不到才用 TSF 自己记的上一次写入，作废了就不补。
+        const Spacing::Neighbor known{Spacing::NeighborRead::Known, CharClass::Han};
+        const Spacing::Neighbor edge{Spacing::NeighborRead::DocumentEdge, CharClass::Other};
+        const Spacing::Neighbor unavailable{Spacing::NeighborRead::Unavailable, CharClass::Other};
+        CHECK(Spacing::ResolveLeft(known, true, CharClass::AsciiAlnum) == CharClass::Han);
+        CHECK(Spacing::ResolveLeft(edge, true, CharClass::Han) == CharClass::Other);
+        CHECK(Spacing::ResolveLeft(unavailable, true, CharClass::Han) == CharClass::Han &&
+              Spacing::ResolveLeft(unavailable, false, CharClass::Han) == CharClass::Other);
+        CHECK(Spacing::ResolveRight(known) == CharClass::Han && Spacing::ResolveRight(unavailable) == CharClass::Other);
+        // 「我用|写」中间上屏 Python：两边都补；已有空格或标点的一边不补；空文字（取消）什么都不补。
+        auto padding = Spacing::DecidePadding(CharClass::Han, python.data(), python.size(), CharClass::Han);
+        CHECK(padding.before && padding.after);
+        padding = Spacing::DecidePadding(CharClass::Other, python.data(), python.size(), CharClass::Han);
+        CHECK(!padding.before && padding.after);
+        const std::wstring chinese = L"写了";
+        padding = Spacing::DecidePadding(CharClass::AsciiAlnum, chinese.data(), chinese.size(), CharClass::Other);
+        CHECK(padding.before && !padding.after);
+        padding = Spacing::DecidePadding(CharClass::Han, chinese.data(), 0, CharClass::AsciiAlnum);
+        CHECK(!padding.before && !padding.after);
+        // 已经带着空格的上屏文字（英文模式补的尾随空格）不再补。
+        const std::wstring spaced = L"Python ";
+        padding = Spacing::DecidePadding(CharClass::Han, spaced.data(), spaced.size(), CharClass::Han);
+        CHECK(padding.before && !padding.after);
+        // Server：一条候选内部和造词前缀的交界。
+        CHECK(Spacing::SpaceWithinUtf8("卡拉OK") == "卡拉 OK" && Spacing::SpaceWithinUtf8("3D打印") == "3D 打印" &&
+              Spacing::SpaceWithinUtf8("A股T恤") == "A 股 T 恤" && Spacing::SpaceWithinUtf8("Python") == "Python" &&
+              Spacing::SpaceWithinUtf8("我用 Python") == "我用 Python" && Spacing::SpaceWithinUtf8("") == "");
+        CHECK(Spacing::SpaceWithinUtf8("\xE6\x88\x91\xFF"
+                                       "A") == "\xE6\x88\x91\xFF"
+                                               "A");
+        CHECK(Spacing::JoinUtf8("我用", "Python") == "我用 Python" &&
+              Spacing::JoinUtf8("我用，", "Python") == "我用，Python" && Spacing::JoinUtf8("T恤", "衫") == "T恤衫" &&
+              Spacing::JoinUtf8("", "Python") == "Python");
+        CHECK(Spacing::FirstClassUtf8("𠮷a") == CharClass::Han && Spacing::LastClassUtf8("a𠮷") == CharClass::Han &&
+              Spacing::LastClassUtf8("我a") == CharClass::AsciiAlnum &&
+              Spacing::LastClassUtf8("\xE6\x88") == CharClass::Other);
+    }
     // PagingHelpcodeKeysChanged 的载荷：五组翻页键各一位，一个字符 '0'..'O'。
     CHECK(FanyImePagingHelpcode::PayloadFor<wchar_t>(0) == L'0' &&
           FanyImePagingHelpcode::PayloadFor<wchar_t>(FanyImePagingHelpcode::kAllGroups) == L'O');
@@ -347,6 +498,15 @@ int main()
             FanyImePipeFlags::ImeSwitchCapsSnapshotEnabled | FanyImeTrilingualInput::CycleRequestMask |
             FanyImePipeFlags::SensitiveField | FanyImePipeFlags::HorizontalArrowSelection |
             FanyImePipeFlags::DirectHelpcodeEndTriggerRewrite)) == 0);
+    // The second/third candidate flag stays clear of every other flag bit.
+    CHECK((FanyImePipeFlags::CandidateSlotSelect & 7u) == 0);
+    CHECK((FanyImePipeFlags::CandidateSlotSelect &
+           (FanyImePipeFlags::UiLess | FanyImePipeFlags::ImeSwitchCapsSnapshotPresent |
+            FanyImePipeFlags::ImeSwitchCapsSnapshotEnabled | FanyImeTrilingualInput::CycleRequestMask |
+            FanyImePipeFlags::SensitiveField | FanyImePipeFlags::HorizontalArrowSelection |
+            FanyImePipeFlags::DirectHelpcodeEndTriggerRewrite | FanyImePipeFlags::PagingHelpcodeRewrite |
+            FanyImePipeFlags::JapaneseUnitEditKey | FanyImePipeFlags::JapaneseKanaKey |
+            FanyImePipeFlags::JapaneseMarkRequest)) == 0);
     // Same for the horizontal arrow selection flag, which also stays clear of the sensitive-field bit.
     CHECK((FanyImePipeFlags::HorizontalArrowSelection & 7u) == 0);
     CHECK((FanyImePipeFlags::HorizontalArrowSelection &
@@ -509,7 +669,7 @@ int main()
           !FanyImeEndHelpcode::IsValidPayload(L'8') && FanyImeEndHelpcode::FlagsFromPayload(L'x') == 0);
     // Shift+T 指定日期时间的形状规则，TSF（WCHAR）、Server 与引擎（char）共用。
     const auto date_time_at = [](const std::wstring &text, std::size_t caret, wchar_t ch) {
-        return FanyImeDateTimeInput::AcceptsAt(text.data(), text.size(), caret, ch);
+        return FanyImeDateTimeInput::AcceptsAt(text.data(), text.size(), caret, ch, true);
     };
     const auto date_time_end = [&](const std::wstring &text, wchar_t ch) {
         return date_time_at(text, text.size(), ch);
@@ -521,7 +681,23 @@ int main()
     CHECK(!date_time_end(L"T2024/12/25", L'1') && !date_time_end(L"T2024/12/25", L'/'));
     CHECK(date_time_end(L"T12", L'/') && date_time_end(L"T9", L':') && date_time_end(L"T9:0", L'5'));
     CHECK(!date_time_end(L"T123", L'/') && !date_time_end(L"T123", L':') && !date_time_end(L"T12/25", L':'));
-    CHECK(!date_time_end(L"T", L'/') && !date_time_end(L"T", L':') && !date_time_end(L"Trq", L'1'));
+    CHECK(date_time_end(L"T", L'/') && date_time_end(L"T", L':') && !date_time_end(L"Trq", L'1'));
+    CHECK(!FanyImeDateTimeInput::AcceptsAt(L"T", 1, 1, L'/', false) &&
+          !FanyImeDateTimeInput::AcceptsAt(L"T", 1, 1, L':', false));
+    CHECK(!FanyImeDateTimeInput::AcceptsAt(L"T12/25", 6, 1, L'/', false) &&
+          !FanyImeDateTimeInput::AcceptsAt(L"T14:", 4, 1, L':', false));
+    CHECK(FanyImeDateTimeInput::AcceptsAt(L"T14:", 4, 1, L':', true) &&
+          FanyImeDateTimeInput::AcceptsAt(L"T", 1, 1, L'2', false) &&
+          FanyImeDateTimeInput::AcceptsAt(L"T2024", 5, 5, L'/', false));
+    // 关着时中间留空的段也不收，和没有省略写法时一样；开着时收。数字与非空的段不受开关影响。
+    CHECK(!FanyImeDateTimeInput::AcceptsAt(L"T14:", 4, 4, L':', false) &&
+          !FanyImeDateTimeInput::AcceptsAt(L"T2024/", 6, 6, L'/', false) &&
+          !FanyImeDateTimeInput::AcceptsAt(L"T2024122514:", 12, 12, L':', false));
+    CHECK(FanyImeDateTimeInput::AcceptsAt(L"T14:", 4, 4, L':', true) &&
+          FanyImeDateTimeInput::AcceptsAt(L"T2024/", 6, 6, L'/', true) &&
+          FanyImeDateTimeInput::AcceptsAt(L"T2024122514:", 12, 12, L':', true));
+    CHECK(FanyImeDateTimeInput::AcceptsAt(L"T2024/", 6, 6, L'1', false) &&
+          FanyImeDateTimeInput::AcceptsAt(L"T14:", 4, 4, L'3', false));
     CHECK(!date_time_end(L"U12", L'3') && !date_time_end(L"T2024", L'a') && !date_time_end(L"T", L'!'));
     // 光标在中间：插入后的整串仍要能接成某种形状；光标不能停在开头的 T 前面。
     CHECK(!date_time_at(L"T2024/12", 1, L'1') && date_time_at(L"T202412", 5, L'1') && !date_time_at(L"T2", 0, L'1'));
@@ -535,7 +711,8 @@ int main()
     CHECK(FanyImeDateTimeInput::MatchComplete("1430", 4).shape == FanyImeDateTimeInput::Shape::None);
     CHECK(FanyImeDateTimeInput::MatchComplete("12/", 3).shape == FanyImeDateTimeInput::Shape::None);
     CHECK(FanyImeDateTimeInput::MatchComplete("9:5", 3).shape == FanyImeDateTimeInput::Shape::None);
-    static_assert(FanyImeDateTimeInput::AcceptsAt("T2024", 5, 5, '/'), "the date shape must be usable at compile time");
+    static_assert(FanyImeDateTimeInput::AcceptsAt("T2024", 5, 5, '/', true),
+                  "the date shape must be usable at compile time");
     const std::wstring voice(1000, L'x');
     const auto frames = FanyImeVoiceCompositionPipe::EncodeSnapshot(voice, 7);
     CHECK(FanyImeVoiceCompositionPipe::AssembleFrames(frames) == voice);
@@ -559,6 +736,98 @@ int main()
     std::copy(blank[0].begin(), blank[0].end(), header.begin());
     const auto empty = FanyImeVoiceCompositionPipe::ParseFrame(header.data());
     CHECK(empty.valid && empty.first && empty.last && empty.chunk.empty());
+
+    // Long commit text: a whole quick phrase at the cap, plus room for a prefix.
+    {
+        namespace Long = FanyImeLongCommitText;
+        CHECK(!Long::NeedsLongCommit(std::wstring(FanyImePipeLimits::CandidateTextMaxLength, L'a')));
+        CHECK(Long::NeedsLongCommit(std::wstring(FanyImePipeLimits::CandidateTextMaxLength + 1, L'a')));
+        // The whole burst must fit the ToTsf pipe buffer (64 frames) with room to spare.
+        CHECK(Long::kMaxFrames <= 32);
+
+        std::wstring text;
+        for (std::size_t i = 0; i < Long::kMaxTextChars; ++i)
+            text.push_back(static_cast<wchar_t>(L'a' + i % 26));
+        // A surrogate pair straddling a frame boundary must come back intact.
+        text[Long::kMaxChunkChars - 1] = 0xD83D;
+        text[Long::kMaxChunkChars] = 0xDE00;
+        text[1] = L'\n';
+        const auto payloads = Long::Encode(text, 9, Long::kBaseNormal);
+        CHECK(payloads.size() == Long::kMaxFrames);
+        Long::Assembler assembler;
+        std::wstring assembled;
+        for (std::size_t i = 0; i < payloads.size(); ++i)
+        {
+            CHECK(payloads[i].size() < Long::kPacketChars);
+            std::array<wchar_t, Long::kPacketChars> packet{};
+            std::copy(payloads[i].begin(), payloads[i].end(), packet.begin());
+            const auto frame = Long::ParseFrame(packet.data());
+            CHECK(frame.valid && frame.generation == 9 && frame.baseType == Long::kBaseNormal);
+            CHECK(frame.first == (i == 0) && frame.last == (i + 1 == payloads.size()));
+            const auto result = assembler.Push(42, frame);
+            CHECK(result == (frame.last ? Long::Assembler::Result::Complete : Long::Assembler::Result::More));
+        }
+        CHECK(assembler.RequestId() == 42 && assembler.BaseType() == Long::kBaseNormal);
+        CHECK(assembler.Take() == text);
+        CHECK(!assembler.InProgress());
+
+        CHECK(Long::Encode(text + L"x", 9, Long::kBaseNormal).empty());
+        CHECK(Long::Encode(L"abc", 0, Long::kBaseNormal).empty());
+        CHECK(Long::Encode(L"abc", 9, 3).empty());
+        CHECK(Long::Encode(std::wstring(), 9, Long::kBaseNormal).empty());
+        CHECK(Long::Encode(std::wstring(L"a\0b", 3), 9, Long::kBaseNormal).empty());
+        const auto exact = Long::Encode(L"abc", 5, Long::kBaseCommitExactText);
+        CHECK(exact.size() == 1);
+        std::array<wchar_t, Long::kPacketChars> single{};
+        std::copy(exact[0].begin(), exact[0].end(), single.begin());
+        const auto only = Long::ParseFrame(single.data());
+        CHECK(only.valid && only.first && only.last && only.chunk == L"abc");
+        CHECK(only.baseType == Long::kBaseCommitExactText);
+        const auto verbatim = Long::Encode(L"abc", 6, Long::kBaseNormalVerbatim);
+        CHECK(verbatim.size() == 1);
+        std::array<wchar_t, Long::kPacketChars> verbatimSingle{};
+        std::copy(verbatim[0].begin(), verbatim[0].end(), verbatimSingle.begin());
+        const auto verbatimOnly = Long::ParseFrame(verbatimSingle.data());
+        CHECK(verbatimOnly.valid && verbatimOnly.first && verbatimOnly.last && verbatimOnly.chunk == L"abc");
+        CHECK(verbatimOnly.baseType == Long::kBaseNormalVerbatim);
+
+        // Frames out of order, from another request or another text are protocol errors.
+        auto frameAt = [&](std::size_t index) {
+            std::array<wchar_t, Long::kPacketChars> packet{};
+            std::copy(payloads[index].begin(), payloads[index].end(), packet.begin());
+            return Long::ParseFrame(packet.data());
+        };
+        Long::Assembler strict;
+        CHECK(strict.Push(42, frameAt(1)) == Long::Assembler::Result::Invalid);
+        CHECK(strict.Push(42, frameAt(0)) == Long::Assembler::Result::More);
+        CHECK(strict.Push(43, frameAt(1)) == Long::Assembler::Result::Invalid);
+        CHECK(!strict.InProgress());
+        CHECK(strict.Push(42, frameAt(0)) == Long::Assembler::Result::More);
+        CHECK(strict.Push(42, frameAt(0)) == Long::Assembler::Result::Invalid);
+        const auto other = Long::Encode(text, 10, Long::kBaseNormal);
+        CHECK(strict.Push(42, frameAt(0)) == Long::Assembler::Result::More);
+        std::array<wchar_t, Long::kPacketChars> foreign{};
+        std::copy(other[1].begin(), other[1].end(), foreign.begin());
+        CHECK(strict.Push(42, Long::ParseFrame(foreign.data())) == Long::Assembler::Result::Invalid);
+
+        // An unterminated packet, an empty chunk and unknown flags or base types are rejected.
+        std::array<wchar_t, Long::kPacketChars> bad{};
+        bad.fill(L'x');
+        bad[0] = 0;
+        bad[1] = 9;
+        bad[2] = 0;
+        CHECK(!Long::ParseFrame(bad.data()).valid);
+        bad[Long::kPacketChars - 1] = 0;
+        CHECK(Long::ParseFrame(bad.data()).valid);
+        bad[0] = 4;
+        CHECK(!Long::ParseFrame(bad.data()).valid);
+        bad[0] = 0;
+        bad[2] = 3;
+        CHECK(!Long::ParseFrame(bad.data()).valid);
+        bad[2] = 0;
+        bad[Long::kHeaderChars] = 0;
+        CHECK(!Long::ParseFrame(bad.data()).valid);
+    }
 
     // Statistics frames: fixed 28-byte header plus 24-byte events; the Go stats
     // tool mirrors these numbers in internal/frames, so both sides must change

@@ -18,6 +18,7 @@
 #include <vector>
 #include "ipc.h"
 #include "engine/contracts/ipc_negotiation.h"
+#include "engine/contracts/long_commit_text.h"
 #include "ipc/active_client_state.h"
 #include "ipc/event_listener.h"
 #include "ipc/outbound_session_state.h"
@@ -808,9 +809,13 @@ bool NegotiateMainPipeClient(const FanyImeNamedpipeData &hello, uint64_t registr
         hello, FanyImeProtocol::Capabilities | FanyImeProtocol::CharacterSetShortcut |
                    FanyImeProtocol::CompositionRestore | FanyImeProtocol::CaretStateIndicator |
                    FanyImeProtocol::TrilingualCycle | FanyImeProtocol::InputStateShortcuts |
-                   FanyImeProtocol::TemporaryJapaneseLongVowel | FanyImeProtocol::ServerCompositionCancel |
-                   FanyImeProtocol::FocusFieldAttestation | FanyImeProtocol::VoiceInsertReceipt |
-                   FanyImeProtocol::CandidateAnchorCorrection);
+                   FanyImeProtocol::JapaneseCandidateKeys | FanyImeProtocol::JapaneseScriptKeys |
+                   FanyImeProtocol::JapaneseUnitEditing | FanyImeProtocol::JapaneseKanaLayout |
+                   FanyImeProtocol::JapaneseStandaloneMarks | FanyImeProtocol::JapaneseModeShortcut |
+                   FanyImeProtocol::ReverseTemporaryInput | FanyImeProtocol::TemporaryJapaneseLongVowel |
+                   FanyImeProtocol::ServerCompositionCancel | FanyImeProtocol::FocusFieldAttestation |
+                   FanyImeProtocol::VoiceInsertReceipt | FanyImeProtocol::LongCommitText |
+                   FanyImeProtocol::VerbatimCandidate | FanyImeProtocol::CandidateAnchorCorrection);
     std::lock_guard lock(g_pipe_clients_mutex);
     auto it = g_pipe_clients.find(hello.client_id);
     if (it == g_pipe_clients.end() || registration_id == 0 || it->second.main_registration_id != registration_id)
@@ -877,6 +882,54 @@ bool ClientNegotiatedTemporaryJapanese(uint64_t client_id)
            (it->second.protocol.capabilities & FanyImeProtocol::TemporaryJapaneseLongVowel) != 0;
 }
 
+bool ClientNegotiatedJapaneseCandidateKeys(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::JapaneseCandidateKeys) != 0;
+}
+
+bool ClientNegotiatedJapaneseKanaLayout(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::JapaneseKanaLayout) != 0;
+}
+
+bool ClientNegotiatedJapaneseUnitEditing(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::JapaneseUnitEditing) != 0;
+}
+
+bool ClientNegotiatedJapaneseScriptKeys(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::JapaneseScriptKeys) != 0;
+}
+
+bool ClientNegotiatedJapaneseModeShortcut(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::JapaneseModeShortcut) != 0;
+}
+
+bool ClientNegotiatedReverseTemporaryInput(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::ReverseTemporaryInput) != 0;
+}
+
 bool ClientNegotiatedServerCompositionCancel(uint64_t client_id)
 {
     std::lock_guard lock(g_pipe_clients_mutex);
@@ -891,6 +944,22 @@ bool ClientNegotiatedCandidateAnchorCorrection(uint64_t client_id)
     const auto it = g_pipe_clients.find(client_id);
     return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
            (it->second.protocol.capabilities & FanyImeProtocol::CandidateAnchorCorrection) != 0;
+}
+
+bool ClientNegotiatedLongCommitText(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::LongCommitText) != 0;
+}
+
+bool ClientNegotiatedVerbatimCandidate(uint64_t client_id)
+{
+    std::lock_guard lock(g_pipe_clients_mutex);
+    const auto it = g_pipe_clients.find(client_id);
+    return it != g_pipe_clients.end() && !it->second.protocol.legacy &&
+           (it->second.protocol.capabilities & FanyImeProtocol::VerbatimCandidate) != 0;
 }
 
 bool ClientNegotiatedVoiceInsertReceipt(uint64_t client_id)
@@ -1580,16 +1649,18 @@ int ReadDataFromNamedPipe(UINT read_flag)
     return 0;
 }
 
-bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, UINT msg_type, uint64_t request_id,
-                                 const std::wstring &pipeData)
+namespace
 {
-    FanyImeNamedpipeDataToTsf packet = {};
-    packet.msg_type = msg_type;
-    packet.request_id = request_id;
-    if (!CopyPipeText(packet.candidate_string, pipeData))
+// Writes packets to the client's ToTsf endpoint back to back in one critical
+// section, so no other reply can land between them. The writes are NOWAIT: a
+// full pipe fails at once instead of stalling every other client behind the
+// registry mutex, and any failure tears the route down exactly as a single
+// failed reply always did.
+bool SendToTsfPackets(uint64_t client_id, uint64_t activation_epoch, UINT msg_type,
+                      const std::vector<FanyImeNamedpipeDataToTsf> &packets)
+{
+    if (packets.empty())
     {
-        FANY_IPC_LOGF(L"[msime]: [ipc] to-tsf payload too long: client_id={}, msg_type={}, chars={}", client_id,
-                      msg_type, pipeData.size());
         return false;
     }
 
@@ -1608,7 +1679,16 @@ bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, 
             it->second.to_tsf_pipe && it->second.to_tsf_registration_id != 0 && it->second.to_tsf_ready)
         {
             endpoint = it->second.to_tsf_pipe;
-            write_succeeded = endpoint->Write(&packet, sizeof(packet), bytes_written, write_error);
+            write_succeeded = true;
+            for (const auto &packet : packets)
+            {
+                bytes_written = 0;
+                if (!endpoint->Write(&packet, sizeof(packet), bytes_written, write_error))
+                {
+                    write_succeeded = false;
+                    break;
+                }
+            }
             if (!write_succeeded)
             {
                 // Remove the failed route and invalidate the exact epoch in
@@ -1643,7 +1723,7 @@ bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, 
 #ifdef FANY_DEBUG
         (void)0;
 #endif
-        LogPipeWriteFailure(L"to-tsf", msg_type, write_error, bytes_written, sizeof(packet));
+        LogPipeWriteFailure(L"to-tsf", msg_type, write_error, bytes_written, sizeof(FanyImeNamedpipeDataToTsf));
         if (failed_endpoint_removed)
         {
             endpoint->Shutdown();
@@ -1653,6 +1733,57 @@ bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, 
         return false;
     }
     return true;
+}
+} // namespace
+
+bool SendToTsfClientViaNamedpipe(uint64_t client_id, uint64_t activation_epoch, UINT msg_type, uint64_t request_id,
+                                 const std::wstring &pipeData)
+{
+    std::vector<FanyImeNamedpipeDataToTsf> packets(1);
+    FanyImeNamedpipeDataToTsf &packet = packets.front();
+    packet.msg_type = msg_type;
+    packet.request_id = request_id;
+    if (!CopyPipeText(packet.candidate_string, pipeData))
+    {
+        FANY_IPC_LOGF(L"[msime]: [ipc] to-tsf payload too long: client_id={}, msg_type={}, chars={}", client_id,
+                      msg_type, pipeData.size());
+        return false;
+    }
+    return SendToTsfPackets(client_id, activation_epoch, msg_type, packets);
+}
+
+bool SendLongCommitTextToTsfClient(uint64_t client_id, uint64_t activation_epoch, UINT base_type, uint64_t request_id,
+                                   const std::wstring &text)
+{
+    // A whole text has to fit the reply pipe with room left for replies the
+    // client has not read yet; otherwise the NOWAIT burst could fail midway.
+    static_assert(FanyImeLongCommitText::kMaxFrames * 2 <= FANY_IME_TO_TSF_PIPE_FRAME_CAPACITY,
+                  "A long commit must fit in half of the ToTsf pipe buffer");
+    static std::atomic<unsigned int> generation{1};
+    unsigned int next = generation.fetch_add(1, std::memory_order_relaxed);
+    if (next == 0 || next > 0xFFFFu)
+    {
+        generation.store(2, std::memory_order_relaxed);
+        next = 1;
+    }
+    const std::vector<std::wstring> payloads =
+        FanyImeLongCommitText::Encode(text, static_cast<wchar_t>(next), static_cast<std::uint32_t>(base_type));
+    if (payloads.empty())
+    {
+        FANY_IPC_LOGF(L"[msime]: [ipc] long commit rejected: client_id={}, chars={}", client_id, text.size());
+        return false;
+    }
+    std::vector<FanyImeNamedpipeDataToTsf> packets(payloads.size());
+    for (size_t i = 0; i < payloads.size(); ++i)
+    {
+        packets[i].msg_type = FanyImeReplyType::CommitLongText;
+        packets[i].request_id = request_id;
+        if (!CopyPipeText(packets[i].candidate_string, payloads[i]))
+        {
+            return false;
+        }
+    }
+    return SendToTsfPackets(client_id, activation_epoch, FanyImeReplyType::CommitLongText, packets);
 }
 
 namespace
@@ -1736,7 +1867,17 @@ bool SendWorkerPacket(uint64_t client_id, uint64_t activation_epoch, bool requir
         return true;
     FanyImeNamedpipeDataToTsfWorkerThread packet = {};
     packet.msg_type = msg_type;
-    if (!CopyPipeText(packet.data, pipe_data))
+    std::wstring policyPayload;
+    if (msg_type == FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged && !pipe_data.empty())
+    {
+        auto policy = FanyImeTemporaryJapanese::FromPayload(pipe_data.front());
+        if (!ClientNegotiatedJapaneseKanaLayout(client_id))
+            policy &= FanyImeTemporaryJapanese::Allowed | FanyImeTemporaryJapanese::EnglishCandidates;
+        if (!ClientNegotiatedJapaneseUnitEditing(client_id))
+            policy &= ~FanyImeTemporaryJapanese::EditByKana;
+        policyPayload.assign(1, FanyImeTemporaryJapanese::ToPayload(policy));
+    }
+    if (!CopyPipeText(packet.data, policyPayload.empty() ? pipe_data : policyPayload))
     {
         FANY_IPC_LOGF(L"[msime]: [ipc] to-tsf-worker payload too long: client_id={}, msg_type={}, chars={}", client_id,
                       msg_type, pipe_data.size());
@@ -1874,6 +2015,10 @@ void BroadcastConfiguredInputModeState(uint64_t excluded_input_mode_client_id)
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
                                            GetActiveInputMode() == "japanese" ? L"1" : L"0",
                                            excluded_input_mode_client_id);
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged,
+                                           GetConfiguredActiveInputScheme() == SchemeType::Zhuyin ? L"1" : L"0");
+    BroadcastToTsfWorkerThreadViaNamedpipe(
+        Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged, L"0");
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeChanged,
                                            FormatMidSentenceHelpcodeWorkerPayload());
     BroadcastToTsfWorkerThreadViaNamedpipe(
@@ -1896,6 +2041,11 @@ void BroadcastConfiguredInputModeState(uint64_t excluded_input_mode_client_id)
                                            FanyNamedPipe::TemporaryJapanesePolicyPayload());
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
                                            FormatVModeWorkerPayload());
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged,
+                                           FormatDateTimeModeWorkerPayload());
+    // 生效的二三候选键随方案变（全拼的单引号、日语和注音为 0）。
+    BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged,
+                                           FormatCandidateSelectKeysWorkerPayload());
     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged,
                                            FormatPagingCommaPeriodWorkerPayload());
 }

@@ -1,5 +1,6 @@
 #include "Ipc.h"
 #include "../../../engine/contracts/ipc_negotiation.h"
+#include "../../../engine/contracts/long_commit_text.h"
 #include <algorithm>
 #include <cstring>
 #include <cwctype>
@@ -34,6 +35,22 @@ static thread_local FanyImeNamedpipeDataToTsf namedpipeDataFromServer = {};
 static thread_local FanyImeNamedpipeDataToTsf transportUnavailableReply = {};
 static thread_local std::map<uint64_t, FanyImeNamedpipeDataToTsf> pendingReplies;
 static thread_local std::deque<FanyImeNamedpipeDataToTsf> unsolicitedReplies;
+// Long commit texts (FanyImeLongCommitText). The read path assembles the frames
+// of one text and replaces them with a single CommitLongText reply whose
+// candidate_string names an entry here; ResolveServerReply turns it back into
+// the base type and the text. longCommitPipe is the reply pipe the text in
+// progress arrived on: frames never continue across a reconnect.
+struct LongCommitEntry
+{
+    uint32_t handle = 0;
+    uint32_t baseType = 0;
+    std::wstring text;
+};
+static thread_local FanyImeLongCommitText::Assembler longCommitAssembler;
+static thread_local HANDLE longCommitPipe = nullptr;
+static thread_local std::deque<LongCommitEntry> longCommitTexts;
+static thread_local uint32_t nextLongCommitHandle = 0;
+constexpr size_t MaxLongCommitTextCount = 16;
 static thread_local uint64_t nextRequestId = 0;
 static thread_local uint64_t nextFocusSessionToken = 0;
 static thread_local CMetasequoiaIME *boundFocusStateOwner = nullptr;
@@ -463,8 +480,13 @@ bool WaitForReplyPipeReady(HANDLE hPipeHandle)
 
         // A reconnect can race with a reply already queued by the Server.
         // Preserve it for its owning edit session and continue waiting for the
-        // explicit endpoint-registration acknowledgement.
-        CachePendingReply(reply);
+        // explicit endpoint-registration acknowledgement. A raw long-commit
+        // frame is only assembled by the reply read path; one here belongs to
+        // a text that cannot be completed, so it is dropped.
+        if (reply.msg_type != Global::DataFromServerMsgType::CommitLongText)
+        {
+            CachePendingReply(reply);
+        }
     }
 }
 
@@ -504,7 +526,10 @@ bool WaitForProtocolReady(uint64_t requestId)
                 negotiatedServerCapabilities = FanyImeProtocol::ReplyCapabilities(reply);
             return accepted;
         }
-        CachePendingReply(reply);
+        // Raw long-commit frames are dropped for the same reason as in
+        // WaitForReplyPipeReady.
+        if (reply.msg_type != Global::DataFromServerMsgType::CommitLongText)
+            CachePendingReply(reply);
     }
     return false;
 }
@@ -519,9 +544,13 @@ bool WritePipeHello(HANDLE hPipeHandle, UINT pipeRole)
             FanyImeProtocol::Capabilities | FanyImeProtocol::CharacterSetShortcut |
                 FanyImeProtocol::CompositionRestore | FanyImeProtocol::CaretStateIndicator |
                 FanyImeProtocol::TrilingualCycle | FanyImeProtocol::InputStateShortcuts |
-                FanyImeProtocol::TemporaryJapaneseLongVowel | FanyImeProtocol::ServerCompositionCancel |
-                FanyImeProtocol::FocusFieldAttestation | FanyImeProtocol::VoiceInsertReceipt |
-                FanyImeProtocol::CandidateAnchorCorrection);
+                FanyImeProtocol::JapaneseCandidateKeys | FanyImeProtocol::JapaneseScriptKeys |
+                FanyImeProtocol::JapaneseUnitEditing | FanyImeProtocol::JapaneseKanaLayout |
+                FanyImeProtocol::JapaneseStandaloneMarks | FanyImeProtocol::JapaneseModeShortcut |
+                FanyImeProtocol::ReverseTemporaryInput | FanyImeProtocol::TemporaryJapaneseLongVowel |
+                FanyImeProtocol::ServerCompositionCancel | FanyImeProtocol::FocusFieldAttestation |
+                FanyImeProtocol::VoiceInsertReceipt | FanyImeProtocol::LongCommitText |
+                FanyImeProtocol::VerbatimCandidate | FanyImeProtocol::CandidateAnchorCorrection);
         BOOL ret = WriteFile(hPipeHandle, &hello, sizeof(hello), &bytesWritten, NULL);
         // Never authorize keys from merely writing a hello. An old Server
         // without negotiation times out into the existing raw-input fallback.
@@ -666,7 +695,9 @@ void BindNamedpipeFocusState(CMetasequoiaIME *owner, bool *focusResetPending, bo
 
 FanyImeTemporaryJapanese::Policy GetTemporaryJapanesePolicy()
 {
-    return boundTemporaryJapanesePolicy ? boundTemporaryJapanesePolicy->load(std::memory_order_relaxed) : 0;
+    const auto policy =
+        boundTemporaryJapanesePolicy ? boundTemporaryJapanesePolicy->load(std::memory_order_relaxed) : 0;
+    return policy | (SupportsReverseTemporaryInput() ? FanyImeTemporaryJapanese::Reverse : 0);
 }
 
 void BindNamedpipeWakeEvents(const void *owner, HANDLE workerAckEvent, HANDLE workerPipePublishedEvent)
@@ -1023,6 +1054,27 @@ void ResetNamedpipeReplyState()
 {
     pendingReplies.clear();
     unsolicitedReplies.clear();
+    longCommitAssembler.Reset();
+    longCommitTexts.clear();
+}
+
+ServerReplyContent ResolveServerReply(const FanyImeNamedpipeDataToTsf &reply)
+{
+    if (reply.msg_type != Global::DataFromServerMsgType::CommitLongText)
+    {
+        return {reply.msg_type, reply.candidate_string};
+    }
+    const uint32_t handle = static_cast<uint32_t>(wcstoul(reply.candidate_string, nullptr, 10));
+    for (const LongCommitEntry &entry : longCommitTexts)
+    {
+        if (entry.handle == handle)
+        {
+            return {entry.baseType, entry.text};
+        }
+    }
+    // Evicted or reset: the text is gone, so commit nothing rather than the
+    // handle digits.
+    return {Global::DataFromServerMsgType::OutofRange, std::wstring()};
 }
 
 bool SupportsCharacterSetShortcut()
@@ -1035,6 +1087,36 @@ bool SupportsCompositionRestore()
 {
     return hPipe && hPipe != INVALID_HANDLE_VALUE &&
            (negotiatedServerCapabilities & FanyImeProtocol::CompositionRestore) != 0;
+}
+
+bool SupportsJapaneseCandidateKeys()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::JapaneseCandidateKeys) != 0;
+}
+
+bool SupportsJapaneseStandaloneMarks()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::JapaneseStandaloneMarks) != 0;
+}
+
+bool SupportsJapaneseScriptKeys()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::JapaneseScriptKeys) != 0;
+}
+
+bool SupportsJapaneseModeShortcut()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::JapaneseModeShortcut) != 0;
+}
+
+bool SupportsReverseTemporaryInput()
+{
+    return hPipe && hPipe != INVALID_HANDLE_VALUE &&
+           (negotiatedServerCapabilities & FanyImeProtocol::ReverseTemporaryInput) != 0;
 }
 
 bool UsesHorizontalArrowSelection()
@@ -1673,6 +1755,8 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
 
     if (!IsValidPipeHandle(hFromServerPipe))
     {
+        // A text that was being assembled cannot continue on a new pipe.
+        longCommitAssembler.Reset();
         if (!TryOpenClientPipe(hFromServerPipe, FANY_IME_TO_TSF_NAMED_PIPE, FanyImePipeRole::ToTsf))
         {
             RequestNamedpipeReconnect();
@@ -1734,8 +1818,69 @@ static struct FanyImeNamedpipeDataToTsf *TryReadDataFromServerPipeWithDeadline(u
             ClosePipeHandleIfValid(hFromServerPipe);
             pendingReplies.clear();
             unsolicitedReplies.clear();
+            longCommitAssembler.Reset();
             RequestNamedpipeReconnect();
             return transportUnavailable();
+        }
+
+        // Long commit text: the Server writes all its frames back to back, so
+        // any other frame inside the burst, or a frame that does not continue
+        // it, is a broken stream and takes the same reset as a malformed frame.
+        if (longCommitAssembler.InProgress() && longCommitPipe != hFromServerPipe)
+        {
+            longCommitAssembler.Reset();
+        }
+        if (namedpipeDataFromServer.msg_type == Global::DataFromServerMsgType::CommitLongText ||
+            longCommitAssembler.InProgress())
+        {
+            auto result = FanyImeLongCommitText::Assembler::Result::Invalid;
+            if (namedpipeDataFromServer.msg_type == Global::DataFromServerMsgType::CommitLongText)
+            {
+                result = longCommitAssembler.Push(
+                    namedpipeDataFromServer.request_id,
+                    FanyImeLongCommitText::ParseFrame(namedpipeDataFromServer.candidate_string,
+                                                      _countof(namedpipeDataFromServer.candidate_string)));
+            }
+            if (result == FanyImeLongCommitText::Assembler::Result::Invalid)
+            {
+                DebugTsfKeyLatency(L"reply-long-commit-invalid", expectedRequestId, replyWaitTimer.ElapsedMs(), E_FAIL);
+                ClosePipeHandleIfValid(hFromServerPipe);
+                pendingReplies.clear();
+                unsolicitedReplies.clear();
+                longCommitAssembler.Reset();
+                RequestNamedpipeReconnect();
+                return transportUnavailable();
+            }
+            if (result == FanyImeLongCommitText::Assembler::Result::More)
+            {
+                longCommitPipe = hFromServerPipe;
+                // The rest of the burst is normally already in the pipe; keep
+                // reading it past a zero-length slice deadline so one text does
+                // not take a slice per frame. Otherwise the slice ends as usual
+                // and the assembly resumes in the next one.
+                DWORD bytesAvailable = 0;
+                const bool moreQueued = PeekNamedPipe(hFromServerPipe, nullptr, 0, nullptr, &bytesAvailable, nullptr) &&
+                                        bytesAvailable != 0;
+                if (!moreQueued && GetTickCount64() >= deadline)
+                {
+                    break;
+                }
+                continue;
+            }
+            // Complete: stand in a single reply for the whole text.
+            LongCommitEntry entry;
+            entry.handle = ++nextLongCommitHandle;
+            entry.baseType = longCommitAssembler.BaseType();
+            entry.text = longCommitAssembler.Take();
+            const std::wstring handleText = std::to_wstring(entry.handle);
+            longCommitTexts.push_back(std::move(entry));
+            while (longCommitTexts.size() > MaxLongCommitTextCount)
+            {
+                longCommitTexts.pop_front();
+            }
+            wmemset(namedpipeDataFromServer.candidate_string, L'\0',
+                    _countof(namedpipeDataFromServer.candidate_string));
+            wmemcpy(namedpipeDataFromServer.candidate_string, handleText.c_str(), handleText.size());
         }
 
         // A delayed reply from a timed-out key must not be consumed as the

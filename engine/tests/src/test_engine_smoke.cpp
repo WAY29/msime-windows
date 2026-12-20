@@ -334,7 +334,7 @@ int run_test()
 
     {
         // 同一前缀延长、退格、改字。句尾单独加分，且有跨越复用边界的双字词。
-        quanpin::LatticePrefixCache cache;
+        quanpin::WordLatticeDecodeCache cache;
         quanpin::WordLatticeOptions options;
         options.beam = 3;
         options.collocation_weight = 1;
@@ -356,11 +356,11 @@ int run_test()
         for (const std::string key : {"n'h", "n'h'm", "n'h'm'n", "n'h", "n'm'h", "m'n'h", "m'x", "m'n"})
         {
             const auto syllables = quanpin::split_segments(key);
-            options.prefix_cache = nullptr;
+            options.decode_cache = nullptr;
             calls = 0;
             const auto expected = quanpin::decode_word_lattice(syllables, lookup, options);
             const int uncached = calls;
-            options.prefix_cache = &cache;
+            options.decode_cache = &cache;
             calls = 0;
             const auto actual = quanpin::decode_word_lattice(syllables, lookup, options);
             if (key == "n'h'm" && calls >= uncached)
@@ -372,6 +372,13 @@ int run_test()
                     actual[i].log_prob != expected[i].log_prob || actual[i].words != expected[i].words)
                     throw std::runtime_error("Stale prefix or sentence-end score after editing " + key);
         }
+        // 同一音节串换回普通查词后，不能复用简拼展开出的边。
+        options.allow_jianpin_segments = true;
+        quanpin::decode_word_lattice({"n", "h"}, lookup, options);
+        options.allow_jianpin_segments = false;
+        const auto no_match = [](const quanpin::Segments &) { return std::vector<quanpin::LatticeLexeme>{}; };
+        if (!quanpin::decode_word_lattice({"n", "h"}, no_match, options).empty())
+            throw std::runtime_error("A full-pinyin lookup reused abbreviated edges.");
     }
 
     {
@@ -395,13 +402,13 @@ int run_test()
         options.character_model = &model;
         options.character_weight = 1;
         options.beam = 1;
-        quanpin::LatticePrefixCache cache;
+        quanpin::WordLatticeDecodeCache cache;
         for (const std::string key : {"h", "h'm", "h", "m'h", "m'h'm"})
         {
             const auto syllables = quanpin::split_segments(key);
-            options.prefix_cache = nullptr;
+            options.decode_cache = nullptr;
             const auto expected = quanpin::decode_word_lattice(syllables, lookup, options);
-            options.prefix_cache = &cache;
+            options.decode_cache = &cache;
             const auto actual = quanpin::decode_word_lattice(syllables, lookup, options);
             if (actual.empty() || expected.empty() || actual.front().sentence != expected.front().sentence ||
                 actual.front().log_prob != expected.front().log_prob ||
@@ -419,7 +426,7 @@ int run_test()
         };
         quanpin::decode_word_lattice({"h", "m"}, lookup, options);
         const auto mixed = quanpin::decode_word_lattice({"h", "ma"}, lookup, options);
-        options.prefix_cache = nullptr;
+        options.decode_cache = nullptr;
         const auto fresh = quanpin::decode_word_lattice({"h", "ma"}, lookup, options);
         if (mixed.empty() || fresh.empty() || mixed.front().sentence != "好吗" ||
             mixed.front().log_prob != fresh.front().log_prob)

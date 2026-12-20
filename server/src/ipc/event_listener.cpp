@@ -35,8 +35,10 @@
 #include "english/english_ime.h"
 #include "config/ime_config.h"
 #include "engine/contracts/date_time_input.h"
+#include "engine/contracts/long_commit_text.h"
 #include "engine/contracts/uiless_page.h"
 #include "engine/contracts/v_mode_input.h"
+#include "engine/contracts/zhuyin_key_policy.h"
 #include "conversion/chinese_converter.h"
 #include "conversion/traditional_spelling_index.h"
 #include "log/candidate_diag_log.h"
@@ -434,7 +436,7 @@ bool IsRadicalCompositionActive(const std::string &raw)
     return FanyImeIpc::IsRadicalComposition(g_radical_mode_triggered, raw);
 }
 
-// T 后面是小写唤醒词，或者以数字开头的指定日期时间（形状见 engine/contracts/date_time_input.h）。后者
+// T 后面是小写唤醒词，或者以数字、/ 或 : 开头的指定日期时间（形状见 engine/contracts/date_time_input.h）。后者
 // 不再看其余字符：字母键照常进输入串，T2024a 仍算 T 模式，只是没有候选。
 bool IsDateTimeCompositionActive(const std::string &raw)
 {
@@ -801,8 +803,8 @@ namespace
 {
 bool ShouldConvertCandidateTextIn(const std::string &character_set, bool radical_candidate_list)
 {
-    const bool japanese_scheme = g_inputSession && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji;
-    return FanyImeIpc::ShouldConvertCandidateTextToTraditional(character_set == "traditional", japanese_scheme,
+    const SchemeType scheme = g_inputSession ? g_inputSession->current_scheme_type() : SchemeType::Quanpin;
+    return FanyImeIpc::ShouldConvertCandidateTextToTraditional(character_set == "traditional", scheme,
                                                                radical_candidate_list);
 }
 
@@ -880,12 +882,6 @@ std::vector<WordItem> WithTraditionalVariants(std::vector<WordItem> items)
     return WithTraditionalVariantsFor(std::move(items), FanyNamedPipe::CandidateListCharacterSet());
 }
 
-void ReorderCandidatesAsOneItemPerWord(std::vector<WordItem> &items,
-                                       const std::function<void(std::vector<WordItem> &)> &reorder)
-{
-    items = FanyImeIpc::ReorderAsOneItemPerWord(std::move(items), reorder, WithTraditionalVariants);
-}
-
 std::string RegionalFirstSpellingOfText(const std::string &text)
 {
     const auto spellings = TraditionalSpellingsOfText(text);
@@ -921,7 +917,10 @@ FanyImeIpc::VariantChoiceScope CurrentVariantChoiceScope(const WordItem &item)
     const bool japanese_scheme =
         item.scheme == SchemeType::JapaneseRomaji ||
         (g_inputSession && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji);
-    return {ShownCandidateCharacterSet() == "traditional", japanese_scheme, IsRadicalCandidateListActive()};
+    const bool zhuyin_scheme = item.scheme == SchemeType::Zhuyin ||
+                               (g_inputSession && g_inputSession->current_scheme_type() == SchemeType::Zhuyin);
+    return {ShownCandidateCharacterSet() == "traditional", japanese_scheme, IsRadicalCandidateListActive(),
+            zhuyin_scheme};
 }
 
 WordItem WithFirstTraditionalSpelling(WordItem item)
@@ -1018,10 +1017,15 @@ FanyImeTemporaryJapanese::Policy TemporaryJapanesePolicy()
     // Keep the underlying Chinese scheme available to TSF's queued language-cycle projection.
     const auto scheme = GetConfiguredInputScheme();
     const bool allowed =
-        GetConfiguredRModeEnabled() && (scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
+        GetConfiguredRModeEnabled() &&
+        (GetActiveInputMode() == "japanese" || scheme == SchemeType::Quanpin || scheme == SchemeType::Shuangpin);
     std::lock_guard lock(g_status_snapshot_mutex);
     return static_cast<FanyImeTemporaryJapanese::Policy>(
         (allowed ? FanyImeTemporaryJapanese::Allowed : 0) |
+        FanyImeTemporaryJapanese::InlineStyleBits(GetConfiguredJapanesePreeditStyle(false)) |
+        (GetConfiguredJapaneseSchema() == "jis_kana"
+             ? FanyImeTemporaryJapanese::JisKana
+             : (GetConfiguredJapaneseEditByKana() ? FanyImeTemporaryJapanese::EditByKana : 0)) |
         (g_latest_english_input_mode ? FanyImeTemporaryJapanese::EnglishCandidates : 0));
 }
 
@@ -1065,12 +1069,30 @@ bool SendCurrentDataToClient(uint64_t client_id, uint64_t activation_epoch, uint
         Global::MsgTypeToTsf = Global::DataFromServerMsgType::OutofRange;
         msg_type = Global::MsgTypeToTsf;
     }
+    const bool commits_text = msg_type == Global::DataFromServerMsgType::Normal ||
+                              msg_type == Global::DataFromServerMsgType::CommitExactText ||
+                              msg_type == Global::DataFromServerMsgType::NormalVerbatim;
+    const bool long_commit =
+        commits_text && FanyImeLongCommitText::NeedsLongCommit(::Global::candidate_ui.selected_text);
+    if (long_commit && (!ClientNegotiatedLongCommitText(client_id) ||
+                        ::Global::candidate_ui.selected_text.size() > FanyImeLongCommitText::kMaxTextChars))
+    {
+        // An older DLL cannot take the text (it would read the unknown reply type as a broken pipe), and nothing
+        // may exceed the wire cap. Answer like an out-of-range selection: nothing is committed and the Server keeps
+        // its composition, so both sides still agree.
+        DIAG_LOGF(L"[ipc] long-commit-refused request={} client={} chars={}", request_id, client_id,
+                  ::Global::candidate_ui.selected_text.size());
+        Global::candidate_ui.selected_text = L"OutofRange";
+        Global::MsgTypeToTsf = Global::DataFromServerMsgType::OutofRange;
+        return SendCurrentDataToClient(client_id, activation_epoch, request_id);
+    }
     const ULONGLONG send_started_at_ms = GetTickCount64();
-    const bool sent = SendToTsfClientViaNamedpipe(client_id, activation_epoch, msg_type, request_id,
-                                                  ::Global::candidate_ui.selected_text);
+    const bool sent = long_commit ? SendLongCommitTextToTsfClient(client_id, activation_epoch, msg_type, request_id,
+                                                                  ::Global::candidate_ui.selected_text)
+                                  : SendToTsfClientViaNamedpipe(client_id, activation_epoch, msg_type, request_id,
+                                                                ::Global::candidate_ui.selected_text);
     const ULONGLONG send_elapsed_ms = GetTickCount64() - send_started_at_ms;
-    if (!sent || send_elapsed_ms >= 8 || msg_type == Global::DataFromServerMsgType::Normal ||
-        msg_type == Global::DataFromServerMsgType::CommitExactText)
+    if (!sent || send_elapsed_ms >= 8 || commits_text)
     {
         DIAG_LOGF(
             L"[key-latency] side=server stage=reply-send request={} client={} epoch={} elapsed_ms={} sent={} type={}",
@@ -1078,7 +1100,8 @@ bool SendCurrentDataToClient(uint64_t client_id, uint64_t activation_epoch, uint
     }
     if (sent &&
         (msg_type == Global::DataFromServerMsgType::Normal ||
-         msg_type == Global::DataFromServerMsgType::CommitExactText) &&
+         msg_type == Global::DataFromServerMsgType::CommitExactText ||
+         msg_type == Global::DataFromServerMsgType::NormalVerbatim) &&
         IsPipeActivationCurrent(client_id, activation_epoch))
     {
         ClearState();
@@ -1104,9 +1127,15 @@ std::wstring BuildUiLessPagePayload(const std::wstring &preedit)
 bool SendUiLessCompositionToClient(uint64_t client_id, uint64_t activation_epoch, uint64_t request_id)
 {
     std::wstring preedit;
-    if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin)
+    if (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Pinyin ||
+        (GlobalSettings::getTsfPreeditStyle() == GlobalSettings::TsfPreeditStyle::Raw && g_r_mode_triggered &&
+         g_inputSession && g_inputSession->current_scheme_type() == SchemeType::Quanpin))
     {
         preedit = GetTsfPreedit();
+    }
+    if (!g_english_input_mode && g_inputSession && g_inputSession->current_scheme_type() == SchemeType::Zhuyin)
+    {
+        preedit = FanyImeZhuyin::EncodePreeditListOpen(std::move(preedit), g_inputSession->zhuyin_list_open());
     }
     Global::MsgTypeToTsf = Global::DataFromServerMsgType::UiLessComposition;
     Global::candidate_ui.selected_text = BuildUiLessPagePayload(preedit);

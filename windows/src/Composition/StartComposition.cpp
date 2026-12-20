@@ -129,7 +129,7 @@ Exit:
 void CMetasequoiaIME::_StartComposition(_In_ ITfContext *pContext)
 {
     CStartCompositionEditSession *pStartCompositionEditSession =
-        new (std::nothrow) CStartCompositionEditSession(this, pContext, !_voiceCompositionActive);
+        new (std::nothrow) CStartCompositionEditSession(this, pContext, _inlinePreview != InlinePreview::Voice);
 
     if (nullptr != pStartCompositionEditSession)
     {

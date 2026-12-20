@@ -4,6 +4,7 @@
 #include <vector>
 #include <functional>
 #include <optional>
+#include <unordered_set>
 #include "../core/word_item.h"
 #include "../core/wubi_profile.h"
 
@@ -21,7 +22,17 @@ enum class DictionaryKind
     // 98 五笔与新世纪五笔，日志里写 wubi98 / wubixsj，表名同。只追加在末尾，已有的值不变。
     Wubi98,
     WubiXsj,
+    Japanese,
 };
+
+struct JapaneseEntry
+{
+    std::string reading, word;
+    std::int64_t weight;
+    bool deleted;
+};
+std::vector<JapaneseEntry> japanese_entries(const std::string &user_db_path, const std::string &reading);
+inline constexpr int JapaneseDefaultWeight = 10000;
 
 // 五笔方案下这一版码表的调频、删词和用户词归入的种类。
 DictionaryKind wubi_dictionary_kind(metasequoia::WubiProfile profile);
@@ -91,6 +102,10 @@ bool is_user_inserted(const std::string &user_db_path, DictionaryKind kind, cons
 // 该键下是否有用户留下的权重（调频或造词的 upsert，不看具体词）。删除记录不算：
 // 它表达的是「不要这个词」，不是对这组读音的偏好。
 bool has_user_upsert_for_key(const std::string &user_db_path, DictionaryKind kind, const std::string &key);
+// key 以 prefix 开头、日志里留有 upsert（调频、造词或设置页改过权重）的 (key, value)，按 key + '\0' + value
+// 返回。在按键路径上调用：日志被锁住时不等待，直接返回空集。
+std::unordered_set<std::string> user_upsert_entries_with_key_prefix(const std::string &user_db_path,
+                                                                    DictionaryKind kind, const std::string &prefix);
 bool ensure_user_database(const std::string &user_db_path);
 // Switch an existing dictionary database (msime.db) to WAL so the key thread's
 // queries never wait for a learning write's commit. The user journal does this
@@ -215,6 +230,10 @@ struct ReplayResult
     int failed = 0;
     // 出厂词库换过时，日志里低于新出厂权重、因而保留新权重并改记进日志的自动调频行数。
     int rebased = 0;
+    // 从拼音日志删掉的五笔残留行数。
+    int wubi_residue_removed = 0;
+    // 判为五笔残留、本该删除却没删成的行数（日志被占用或拒绝删除）。回放本身仍算成功，下次回放再删。
+    int wubi_residue_remove_failed = 0;
     std::string error;
 };
 

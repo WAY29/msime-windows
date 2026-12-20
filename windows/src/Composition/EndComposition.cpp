@@ -87,10 +87,9 @@ class CEndCompositionEditSession : public CEditSessionBase
 //
 //----------------------------------------------------------------------------
 
-void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate,
+void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL discardPreview,
                                             _Out_opt_ HRESULT *result)
 {
-    isCalledFromDeactivate;
     if (result)
     {
         *result = S_OK;
@@ -114,6 +113,43 @@ void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pC
         if (ownerContext)
         {
             ownerContext->AddRef();
+        }
+
+        // Selection leaving the range or TIP deactivation can end it on behalf of
+        // the host. An explicit completion (including Enter on raw spelling) keeps it.
+        const bool removeText = discardPreview && _inlinePreview != InlinePreview::None;
+        _inlinePreview = InlinePreview::None;
+        if (removeText)
+        {
+            const HRESULT removeHr = _RemoveDummyCompositionForComposing(ec, terminatingComposition);
+            if (FAILED(removeHr))
+                _DebugCompositionRecovery(L"end-composition-preview", removeHr);
+            if (!_IsCompositionCurrent(terminatingComposition))
+            {
+                // SetText itself ended the old composition. Its callback owns cleanup.
+                if (ownerContext)
+                    ownerContext->Release();
+                terminatingComposition->Release();
+                return;
+            }
+        }
+
+        // 中英文间加空格：只在主动上屏时补（候选、回车上屏原文、切换中英文）。discardPreview 表示宿主或
+        // 光标离开替用户结束了组合，那不是用户要上屏的时刻，文字原样留下，后备记录也不再可信。
+        if (!discardPreview)
+        {
+            if (!_ApplyChineseAsciiSpacingBeforeCommit(ec, pContext, terminatingComposition))
+            {
+                // The spacing SetText ended the composition re-entrantly; its callback owns cleanup.
+                if (ownerContext)
+                    ownerContext->Release();
+                terminatingComposition->Release();
+                return;
+            }
+        }
+        else
+        {
+            _ForgetChineseAsciiSpacingMemory();
         }
 
         // Read the committed text before any COM call below can change or end
@@ -159,7 +195,7 @@ void CMetasequoiaIME::_TerminateComposition(TfEditCookie ec, _In_ ITfContext *pC
         {
             _pComposition->Release();
             _pComposition = nullptr;
-            _voiceCompositionActive = false;
+            _inlinePreview = InlinePreview::None;
             uint64_t nextEpoch = _compositionEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
             if (nextEpoch == 0)
             {

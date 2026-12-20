@@ -879,6 +879,9 @@ void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t hand
                 hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::PairedPunctuationChanged,
                 GetConfiguredPairedPunctuationEnabled() ? L"1" : L"0");
             SendToTsfWorkerThreadClientViaNamedpipe(
+                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::DiscardSpellingOnBlurChanged,
+                GetConfiguredDiscardSpellingOnBlurEnabled() ? L"1" : L"0");
+            SendToTsfWorkerThreadClientViaNamedpipe(
                 hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::EnumerationCommaKeysChanged,
                 FormatEnumerationCommaWorkerPayload());
             SendToTsfWorkerThreadClientViaNamedpipe(
@@ -905,6 +908,15 @@ void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t hand
             SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
                                                     Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
                                                     FormatVModeWorkerPayload());
+            SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
+                                                    Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged,
+                                                    FormatDateTimeModeWorkerPayload());
+            SendToTsfWorkerThreadClientViaNamedpipe(
+                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::ChineseAsciiSpacingChanged,
+                FormatChineseAsciiSpacingWorkerPayload());
+            SendToTsfWorkerThreadClientViaNamedpipe(
+                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged,
+                FormatCandidateSelectKeysWorkerPayload());
             SendToTsfWorkerThreadClientViaNamedpipe(
                 hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::MidSentenceHelpcodeUppercaseChanged,
                 FormatMidSentenceHelpcodeUppercaseWorkerPayload());
@@ -914,6 +926,11 @@ void RegisteredPipeMonitorThread(HANDLE clientPipe, UINT pipeRole, uint64_t hand
             SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
                                                     Global::DataFromServerMsgTypeToTsfWorkerThread::InputModeChanged,
                                                     GetActiveInputMode() == "japanese" ? L"1" : L"0");
+            SendToTsfWorkerThreadClientViaNamedpipe(
+                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged,
+                GetConfiguredActiveInputScheme() == SchemeType::Zhuyin ? L"1" : L"0");
+            SendToTsfWorkerThreadClientViaNamedpipe(
+                hello.client_id, Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged, L"0");
             SendToTsfWorkerThreadClientViaNamedpipe(hello.client_id,
                                                     FanyImeWorkerReplyType::TemporaryJapanesePolicyChanged,
                                                     FanyNamedPipe::TemporaryJapanesePolicyPayload());

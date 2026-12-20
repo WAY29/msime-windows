@@ -23,6 +23,7 @@
 #include "../../../engine/contracts/date_time_input.h"
 #include "../../../engine/contracts/direct_helpcode.h"
 #include "../../../engine/contracts/mid_sentence_helpcode.h"
+#include "../../../engine/contracts/zhuyin_key_policy.h"
 #include <new>
 
 namespace
@@ -180,6 +181,19 @@ bool IsCommitWithHighlightedCandidatePunctuationInCandidateMode(UINT uCode, WCHA
     return wch != 0 && Global::CommitWithHighlightedCandPunc.count(wch) > 0;
 }
 
+// 二三候选的 ; 与 '（engine/contracts/candidate_select_keys.h）：Server 发来的生效键里有它时，有候选（与数字选词同一个
+// 条件）就按数字 2 / 3 选词。调用方先把编码用途（双拼 ing 韵母、辅助码引导键）判掉；日语模式下照旧，英文候选模式里
+// 单引号仍是输入的一部分。生效时单引号不再是手动隔音符。
+bool IsCandidateSlotCharacterKey(UINT uCode, WCHAR wch, const WCHAR *raw, DWORD_PTR length)
+{
+    const unsigned flags = Global::CandidateSelectKeys.load(std::memory_order_relaxed);
+    if (!FanyImeCandidateSelectKeys::IsEnabledCharacterKey(flags, uCode, wch) || IsJapaneseKeyMode(raw, length))
+    {
+        return false;
+    }
+    return uCode != VK_OEM_7 || !Global::EnglishCandidatesActive();
+}
+
 bool IsManualPinyinSeparatorInComposition(WCHAR wch, BOOL fComposing, CANDIDATE_MODE candidateMode,
                                           DWORD_PTR keystrokeLength)
 {
@@ -192,6 +206,75 @@ bool IsManualPinyinSeparatorInComposition(WCHAR wch, BOOL fComposing, CANDIDATE_
         return false;
     }
     return fComposing || candidateMode != CANDIDATE_NONE;
+}
+
+bool IsZhuyinKeyModeActive()
+{
+    return Global::ZhuyinSchemeEnabled.load(std::memory_order_relaxed) &&
+           !Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed);
+}
+
+uint32_t CurrentZhuyinModifiers()
+{
+    uint32_t mods = 0;
+    if ((GetKeyState(VK_SHIFT) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModShift;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModControl;
+    if ((GetKeyState(VK_MENU) & 0x8000) != 0)
+        mods |= FanyImeZhuyin::kModAlt;
+    return mods;
+}
+
+bool TryClassifyZhuyinKey(UINT uCode, WCHAR wch, bool composing, _Out_opt_ _KEYSTROKE_STATE *pKeyState, BOOL &eaten)
+{
+    if (!IsZhuyinKeyModeActive())
+        return false;
+
+    const FanyImeZhuyin::KeyContext ctx{
+        /*zhuyin_active=*/true,
+        composing,
+        Global::ZhuyinCandidateListOpen.load(std::memory_order_relaxed),
+        (GetKeyState(VK_CAPITAL) & 0x0001) != 0,
+        CurrentZhuyinModifiers(),
+    };
+    const auto action = FanyImeZhuyin::ClassifyKey(uCode, static_cast<uint32_t>(wch), ctx);
+    auto setState = [&](KEYSTROKE_CATEGORY category, KEYSTROKE_FUNCTION function) {
+        if (pKeyState)
+        {
+            pKeyState->Category = category;
+            pKeyState->Function = function;
+        }
+        eaten = TRUE;
+        return true;
+    };
+    switch (action)
+    {
+    case FanyImeZhuyin::KeyAction::Input:
+        return setState(CATEGORY_COMPOSING, FUNCTION_INPUT);
+    case FanyImeZhuyin::KeyAction::ToneOrSpace:
+    case FanyImeZhuyin::KeyAction::SelectByNumber:
+    case FanyImeZhuyin::KeyAction::CommitEnter:
+    case FanyImeZhuyin::KeyAction::OpenList:
+    case FanyImeZhuyin::KeyAction::NavigateList:
+    case FanyImeZhuyin::KeyAction::Backspace:
+    case FanyImeZhuyin::KeyAction::Escape:
+    case FanyImeZhuyin::KeyAction::Hold:
+        // All Server-authoritative Zhuyin keys travel through FUNCTION_SERVER_CANDIDATE_KEY so TSF
+        // never ends the composition prematurely and consumes CompositionRestored / CommitExactText
+        // (with synchronous candidate-list open/closed state) directly from the Server. Hold keys
+        // (←, Delete, Shift+letter, ... while composing) go the same way and come back unchanged,
+        // so they never reach the document beside an open composition.
+        return setState(CATEGORY_CANDIDATE, FUNCTION_SERVER_CANDIDATE_KEY);
+    case FanyImeZhuyin::KeyAction::ShiftPunctuation:
+        return composing ? setState(CATEGORY_CANDIDATE, FUNCTION_SERVER_CANDIDATE_KEY)
+                         : setState(CATEGORY_COMPOSING, FUNCTION_PUNCTUATION);
+    case FanyImeZhuyin::KeyAction::PassThrough:
+    default:
+        // Unclaimed keys under Zhuyin never fall through into Pinyin/punctuation rules.
+        eaten = FALSE;
+        return true;
+    }
 }
 } // namespace
 
@@ -214,6 +297,11 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeedForFreshComposition(UINT uCode
     // the old focus session is still being cancelled, so none of its candidate
     // mode, wildcard flags, or virtual-key buffer may affect the first key in
     // the replacement session.
+    BOOL zhuyinEaten = FALSE;
+    if (TryClassifyZhuyinKey(uCode, pwch ? *pwch : 0, /*composing=*/false, pKeyState, zhuyinEaten))
+    {
+        return zhuyinEaten;
+    }
     if (IsManualPinyinSeparatorInComposition(pwch ? *pwch : 0, FALSE, CANDIDATE_NONE, 0))
     {
         if (pKeyState)
@@ -269,7 +357,7 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
     _In_reads_(1) WCHAR *pwch,                      //
     BOOL fComposing,                                //
     CANDIDATE_MODE candidateMode,                   //
-    BOOL hasCandidateWithWildcard,                  //
+    BOOL hasCandidateWithWildcard, UINT modifiers,  //
     _Out_opt_ _KEYSTROKE_STATE *pKeyState           //
 )
 {
@@ -284,7 +372,19 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
         fComposing = FALSE;
     }
 
-    if (IsManualPinyinSeparatorInComposition(pwch ? *pwch : 0, fComposing, candidateMode, _keystrokeBuffer.GetLength()))
+    {
+        const bool zhuyinComposing =
+            fComposing != FALSE || candidateMode != CANDIDATE_NONE || _keystrokeBuffer.GetLength() > 0;
+        BOOL zhuyinEaten = FALSE;
+        if (TryClassifyZhuyinKey(uCode, pwch ? *pwch : 0, zhuyinComposing, pKeyState, zhuyinEaten))
+        {
+            return zhuyinEaten;
+        }
+    }
+
+    if (IsManualPinyinSeparatorInComposition(pwch ? *pwch : 0, fComposing, candidateMode,
+                                             _keystrokeBuffer.GetLength()) &&
+        !IsCandidateSlotCharacterKey(uCode, pwch ? *pwch : 0, _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength()))
     {
         if (pKeyState)
         {
@@ -294,6 +394,21 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
         return TRUE;
     }
 
+    if (FanyImeTemporaryJapanese::RouteScriptKey(
+            SupportsJapaneseScriptKeys(), Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed),
+            GetTemporaryJapanesePolicy(), _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength(), uCode, modifiers) ||
+        FanyImeTemporaryJapanese::RouteCandidateKey(SupportsJapaneseCandidateKeys(),
+                                                    Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed),
+                                                    GetTemporaryJapanesePolicy(), _keystrokeBuffer.Get(),
+                                                    _keystrokeBuffer.GetLength(), uCode, pwch ? *pwch : 0, modifiers))
+    {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_CANDIDATE;
+            pKeyState->Function = FUNCTION_SERVER_CANDIDATE_KEY;
+        }
+        return TRUE;
+    }
     if (IsJapaneseLongVowelKey(uCode, pwch ? *pwch : 0, _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength()))
     {
         if (pKeyState)
@@ -440,6 +555,19 @@ BOOL CCompositionProcessorEngine::IsVirtualKeyNeed( //
         {
             pKeyState->Category = CATEGORY_COMPOSING;
             pKeyState->Function = FUNCTION_INPUT;
+        }
+        return TRUE;
+    }
+
+    // 二三候选的 ; '：编码用途（上面的 ing 韵母、辅助码引导键）之后、标点顶高亮候选之前。派发时打上
+    // FanyImePipeFlags::CandidateSlotSelect，Server 改写成数字 2 / 3 选词。
+    if ((candidateMode != CANDIDATE_NONE || _keystrokeBuffer.GetLength() > 0) &&
+        IsCandidateSlotCharacterKey(uCode, pwch ? *pwch : 0, _keystrokeBuffer.Get(), _keystrokeBuffer.GetLength()))
+    {
+        if (pKeyState)
+        {
+            pKeyState->Category = CATEGORY_CANDIDATE;
+            pKeyState->Function = FUNCTION_SELECT_BY_NUMBER;
         }
         return TRUE;
     }
@@ -961,8 +1089,9 @@ bool CCompositionProcessorEngine::IsDirectHelpcodeInputKey(UINT uCode, WCHAR wch
             IsMicrosoftShuangpinIngKeyAt(uCode, wch, buffer, length, caret));
 }
 
-// Server 按同一条形状规则改输入串（engine/contracts/date_time_input.h）。看不到 T 模式开没开，只认开头的 T，
-// Server 也一样不看，两边才不会分叉。小键盘数字也算：Server 收到时已经把它归一成主键盘数字。
+// Server 按同一条形状规则改输入串（engine/contracts/date_time_input.h）。开头的 / 和 :、中间留空的段还要看日期时间
+// 模式开没开：Server 用 DateTimeModeChanged 告诉这里同一个值，两边才不会分叉。小键盘数字也算：Server 收到时已经把它
+// 归一成主键盘数字。
 bool CCompositionProcessorEngine::IsDateTimeInputKey(UINT uCode, WCHAR wch, const WCHAR *buffer, DWORD_PTR length,
                                                      DWORD_PTR caret)
 {
@@ -972,7 +1101,8 @@ bool CCompositionProcessorEngine::IsDateTimeInputKey(UINT uCode, WCHAR wch, cons
     const bool colon = uCode == VK_OEM_1 && wch == L':';
     return (digit || slash || colon) && buffer != nullptr &&
            FanyImeDateTimeInput::AcceptsAt(buffer, static_cast<std::size_t>(length),
-                                           static_cast<std::size_t>(min(caret, length)), wch);
+                                           static_cast<std::size_t>(min(caret, length)), wch,
+                                           Global::DateTimeModeEnabled.load(std::memory_order_relaxed));
 }
 
 // 只看字符不看键位：主键盘和小键盘的数字、运算符一样收，Server 也只看字符。前缀认哪个由 Server 的

@@ -59,6 +59,8 @@ class RichText : public msimeui::Visual
         IDWriteTextLayout *layout = Get(bounds_.width);
         ID2D1RenderTarget *target = dr.GetRenderTarget();
         ID2D1SolidColorBrush *brush = target ? dr.GetSolidColorBrush(CurrentPalette().textMuted) : nullptr;
+        for (const DWRITE_TEXT_RANGE &range : codes_)
+            FillCodeBoxes(dr, layout, {bounds_.x, bounds_.y}, range, kFontCaption * kCodeFontScale);
         if (layout && brush)
             target->DrawTextLayout(D2D1::Point2F(bounds_.x, bounds_.y), layout, brush,
                                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
@@ -87,9 +89,10 @@ class RichText : public msimeui::Visual
         std::vector<DWRITE_TEXT_RANGE> codes;
         for (const Run &run : runs_)
         {
+            const std::wstring shown = msimeui::DisplayText(run.text);
             if (run.code)
-                codes.push_back({static_cast<UINT32>(text.size()), static_cast<UINT32>(run.text.size())});
-            text += run.text;
+                codes.push_back({static_cast<UINT32>(text.size()), static_cast<UINT32>(shown.size())});
+            text += shown;
         }
         if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format_.Get(), width,
                                              100000.0f, layout_.GetAddressOf())))
@@ -108,95 +111,17 @@ class RichText : public msimeui::Visual
                                     line.baseline + (spacing - line.height) * 0.5f);
         }
         for (const DWRITE_TEXT_RANGE &range : codes)
-            layout_->SetFontFamilyName(L"Consolas", range);
+            StyleCodeRun(layout_.Get(), range, kFontCaption * kCodeFontScale);
+        codes_ = std::move(codes);
         return layout_.Get();
     }
 
     std::vector<Run> runs_;
+    std::vector<DWRITE_TEXT_RANGE> codes_;
     bool breakAll_ = false;
     float width_ = -1.0f;
     ComPtr<IDWriteTextFormat> format_;
     ComPtr<IDWriteTextLayout> layout_;
-};
-
-// .helpcode-custom-button: 30px, transparent, muted 12px text, 6px radius.
-class CustomButton : public msimeui::Visual
-{
-  public:
-    CustomButton(std::wstring text, std::function<void()> onClick)
-        : text_(std::move(text)), onClick_(std::move(onClick))
-    {
-        // margin-top: 2px
-        SetMargin({0.0f, 2.0f, 0.0f, 0.0f});
-    }
-
-    SizeF Measure(const SizeF &) override
-    {
-        return {MeasureTextWidth(text_, Style()) + 20.0f + CssBorder() * 2.0f, 30.0f};
-    }
-
-    void Arrange(const RectF &finalRect) override
-    {
-        bounds_ = finalRect;
-    }
-
-    void Render(msimeui::DeviceResources &dr) override
-    {
-        const Palette &p = CurrentPalette();
-        if (hovered_)
-            FillRounded(dr, bounds_, 6.0f, p.buttonSecondaryBg);
-        StrokeRounded(dr, bounds_, 6.0f, p.border, 1.0f);
-        DrawTextInRect(dr, text_, Style(), bounds_, hovered_ ? p.text : p.textMuted, true);
-    }
-
-    bool OnMouseDown(const POINT &, WPARAM) override
-    {
-        pressed_ = true;
-        return true;
-    }
-
-    bool OnMouseUp(const POINT &point, WPARAM) override
-    {
-        const bool clicked = pressed_ && window_ && HitTest(window_->ClientPixelsToDips(point));
-        pressed_ = false;
-        if (clicked && onClick_)
-        {
-            // A handler may tear down the visual that owns onClick_ while it runs.
-            const auto handler = onClick_;
-            handler();
-        }
-        return true;
-    }
-
-    void OnMouseEnter() override
-    {
-        hovered_ = true;
-        InvalidateVisual();
-    }
-
-    void OnMouseLeave() override
-    {
-        hovered_ = false;
-        InvalidateVisual();
-    }
-
-    HCURSOR GetCursor() const override
-    {
-        return LoadCursor(nullptr, IDC_HAND);
-    }
-
-  private:
-    static TextStyle Style()
-    {
-        TextStyle style;
-        style.size = kFontCaption;
-        return style;
-    }
-
-    std::wstring text_;
-    std::function<void()> onClick_;
-    bool hovered_ = false;
-    bool pressed_ = false;
 };
 
 std::vector<DropdownOption> BuiltinSchemes()
@@ -254,17 +179,25 @@ std::shared_ptr<Dropdown> SchemeDropdown(PageContext &context, std::string path)
     return dropdown;
 }
 
-// `.section-header-*-helpcode { margin-top: 12px }`
-VisualPtr Spaced(VisualPtr row)
+// A card body (<Card padding={4}><View gap={2}>): its parts 8px apart.
+std::shared_ptr<Column> Card()
 {
-    row->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
-    return row;
+    return std::make_shared<Column>(8.0f);
 }
 
-// Single choice drawn as one 30px box split into segments, the chosen one filled with the accent.
-// A struck option cannot stay on together with what the other choice of the page has now: its
-// label is crossed out with a backslash, and choosing it still goes through (the page then turns
-// the other side off).
+// <View gap={1}>: a row and the caption under it, 4px apart.
+std::shared_ptr<Column> WithCaption(VisualPtr row, VisualPtr caption)
+{
+    auto column = std::make_shared<Column>(4.0f);
+    column->Add(std::move(row));
+    column->Add(std::move(caption));
+    return column;
+}
+
+// Single choice drawn as one 24px box split into segments (border, faded fill, 1px separators),
+// the chosen one filled with the primary color. A struck option cannot stay on together with
+// what the other choice of the page has now: its label is faded and struck through, and choosing
+// it still goes through (the page then turns the other side off).
 class SegmentedChoice : public msimeui::Visual
 {
   public:
@@ -298,10 +231,11 @@ class SegmentedChoice : public msimeui::Visual
 
     SizeF Measure(const SizeF &) override
     {
-        float width = 0.0f;
-        for (const std::wstring &label : labels_)
-            width += SegmentWidth(label);
-        return {width, 30.0f};
+        const float border = CssBorder();
+        float width = border * 2.0f;
+        for (size_t i = 0; i < labels_.size(); ++i)
+            width += SegmentWidth(labels_[i]) + (i > 0 ? border : 0.0f);
+        return {width, kHeight};
     }
 
     void Arrange(const RectF &finalRect) override
@@ -312,33 +246,27 @@ class SegmentedChoice : public msimeui::Visual
     void Render(msimeui::DeviceResources &dr) override
     {
         const Palette &p = CurrentPalette();
-        FillRounded(dr, bounds_, kRadius, p.controlBg);
+        const float border = CssBorder();
+        FillRounded(dr, bounds_, kRadius, p.bgNeutralFaded);
         for (size_t i = 0; i < labels_.size(); ++i)
         {
             const RectF segment = SegmentRect(i);
             if (i == selected_)
-                FillSegment(dr, i, segment, p.accent);
-            else if (i == hovered_)
-                FillSegment(dr, i, segment, p.buttonSecondaryHover);
+                FillSegment(dr, i, segment, p.bgPrimary);
             if (i > 0)
-                FillRect(dr, {segment.x, bounds_.y, CssBorder(), bounds_.height}, p.border);
-            const D2D1_COLOR_F color = i == selected_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)
-                                       : struck_[i]   ? p.textMuted
-                                                      : p.text;
+                FillRect(dr, {segment.x - border, segment.y, border, segment.height}, p.borderNeutral);
+            const D2D1_COLOR_F color = i == selected_ ? p.onPrimary : struck_[i] ? p.fgNeutralFaded : p.fgNeutral;
             DrawTextInRect(dr, labels_[i], Style(), segment, color, true);
             if (struck_[i])
             {
-                // A backslash through the label: falling to the right, 12 degrees off level.
-                const float half = MeasureTextWidth(labels_[i], Style()) * 0.5f + 2.0f;
-                const float fall = half * 0.2126f;
-                const float cx = segment.x + segment.width * 0.5f;
-                const float cy = segment.y + segment.height * 0.5f;
-                DrawLine(dr, {cx - half, cy - fall}, {cx + half, cy + fall}, color, 1.5f);
+                // text-decoration: line-through, through the middle of the CJK glyphs.
+                const float width = MeasureTextWidth(labels_[i], Style());
+                const float x = segment.x + (segment.width - width) * 0.5f;
+                FillRect(dr, {x, segment.y + segment.height * 0.5f, width, border}, color);
             }
         }
-        StrokeRounded(dr, bounds_, kRadius, p.border, CssBorder());
+        StrokeRounded(dr, bounds_, kRadius, p.borderNeutral, CssBorder());
     }
-
     bool OnMouseDown(const POINT &point, WPARAM) override
     {
         pressed_ = HitSegment(point);
@@ -385,30 +313,34 @@ class SegmentedChoice : public msimeui::Visual
 
   private:
     static constexpr size_t kNone = static_cast<size_t>(-1);
-    static constexpr float kRadius = 6.0f;
+    static constexpr float kHeight = 24.0f;
+    static constexpr float kRadius = 4.0f;
 
     static TextStyle Style()
     {
         return ControlStyle();
     }
 
+    // padding: 0 10px around the 12px label.
     static float SegmentWidth(const std::wstring &label)
     {
-        return MeasureTextWidth(label, Style()) + 28.0f;
+        return MeasureTextWidth(label, Style()) + 20.0f;
     }
 
+    // Inside the border; separators sit between segments.
     RectF SegmentRect(size_t index) const
     {
-        float x = bounds_.x;
+        const float border = CssBorder();
+        float x = bounds_.x + border;
         for (size_t i = 0; i < index; ++i)
-            x += SegmentWidth(labels_[i]);
-        return {x, bounds_.y, SegmentWidth(labels_[index]), bounds_.height};
+            x += SegmentWidth(labels_[i]) + border;
+        return {x, bounds_.y + border, SegmentWidth(labels_[index]), bounds_.height - border * 2.0f};
     }
 
-    // Rounded only on the outer corners of the box.
+    // overflow: hidden on the rounded box: only the outer corners are round.
     void FillSegment(msimeui::DeviceResources &dr, size_t index, const RectF &segment, const D2D1_COLOR_F &color)
     {
-        FillRounded(dr, segment, kRadius, color);
+        FillRounded(dr, segment, kRadius - CssBorder(), color);
         const float half = segment.width * 0.5f;
         if (index > 0)
             FillRect(dr, {segment.x, segment.y, half, segment.height}, color);
@@ -520,6 +452,20 @@ void Set(SettingsModel &model, const char *path, bool value)
         model.Update(path, value);
 }
 
+// 「输入」页二三候选的「; 与 '」，与分号引导键互斥。
+constexpr const char *kSecondThirdSemicolon = "input.second_third_semicolon_quote";
+
+// 刚才的改动让分号成了生效的引导键：「; 与 '」让位（宿主同样会取消），notice 里说一声。
+void YieldSecondThirdSemicolon(SettingsModel &model, std::wstring &notice)
+{
+    if (!model.GetBool(kSecondThirdSemicolon) || !SemicolonHelpcodeLeaderUse(model).Any())
+        return;
+    if (!notice.empty())
+        notice += L"\n";
+    notice += L"分号现在是辅助码引导键，已取消「输入」页二三候选里的「; 与 '」，单引号也随之不再选第三候选。";
+    Set(model, kSecondThirdSemicolon, false);
+}
+
 // Switches the end helpcode to `target`. When the mid-sentence one cannot stay on with it, that
 // one goes off first and `notice` says so; it is filled before any write, so the sync after the
 // first write already shows it.
@@ -536,6 +482,7 @@ void ChooseEnd(SettingsModel &model, EndMode target, std::wstring &notice)
     Set(model, kEndEnabled, target != EndMode::Off);
     if (target != EndMode::Off)
         Set(model, kEndDirect, target == EndMode::Trailing);
+    YieldSecondThirdSemicolon(model, notice);
 }
 
 // Switches the mid-sentence helpcode to `target`; see ChooseEnd. The host turns the direct and the
@@ -570,6 +517,7 @@ void ChooseMid(SettingsModel &model, MidMode target, std::wstring &notice)
         Set(model, kMidDirect, false);
         break;
     }
+    YieldSecondThirdSemicolon(model, notice);
 }
 
 std::wstring EndHint(const HelpcodeModes &modes)
@@ -720,9 +668,10 @@ KeyChoices ChoicesFor(const SettingsModel &model, const HelpcodeModes &modes, co
     return choices;
 }
 
-void ApplyKeyChoice(SettingsModel &model, const KeySpec &key, const std::string &value)
+void ApplyKeyChoice(SettingsModel &model, const KeySpec &key, const std::string &value, std::wstring &notice)
 {
     const HelpcodeModes modes = ReadModes(model);
+    notice.clear();
     if (IsDirectMarker(key, modes))
     {
         Set(model, key.kind == KeyKind::Slash ? kDirectSlash : kDirectUppercase, value != "none");
@@ -734,12 +683,14 @@ void ApplyKeyChoice(SettingsModel &model, const KeySpec &key, const std::string 
     {
         Set(model, key.endPath, true);
         Set(model, key.midPath, false);
+        YieldSecondThirdSemicolon(model, notice);
         return;
     }
     if (value == "mid")
     {
         Set(model, key.midPath, true);
         Set(model, key.endPath, false);
+        YieldSecondThirdSemicolon(model, notice);
         return;
     }
     Set(model, key.midPath, false);
@@ -748,7 +699,7 @@ void ApplyKeyChoice(SettingsModel &model, const KeySpec &key, const std::string 
         Set(model, key.endPath, false);
 }
 
-std::wstring KeyNotes(const HelpcodeModes &modes, const std::vector<KeyChoices> &keys)
+std::wstring KeyNotes(const HelpcodeModes &modes, const std::vector<KeyChoices> &keys, bool secondThirdSemicolon)
 {
     std::vector<std::string> values;
     bool lockedEnd = false;
@@ -775,6 +726,11 @@ std::wstring KeyNotes(const HelpcodeModes &modes, const std::vector<KeyChoices> 
     const std::string &uppercase = values[static_cast<size_t>(KeyKind::Uppercase)];
     if (semicolon == "end" || semicolon == "mid")
         add(L"分号在微软、搜狗、紫光双拼里也是 ing 韵母，只在完整音节后才当引导键。");
+    // 分号这一行能选引导键时才提：设成引导键会取消「输入」页的「; 与 '」（YieldSecondThirdSemicolon）。
+    const KeyChoices &semicolonChoices = keys[static_cast<size_t>(KeyKind::Semicolon)];
+    if (secondThirdSemicolon && semicolon == "none" && IsShown(semicolonChoices))
+        add(L"分号现在用来选第二候选（「输入」页二三候选里的「; 与 '」）。把它设成引导键会取消那边的勾选，"
+            L"两种用途只能留一种。");
     if (uppercase == "mid")
         add(modes.end == EndMode::Trailing
                 ? L"大写字母当句中引导键：完整音节后直接敲大写的第一码，相当于反引号加这个字母（如 ulpbXihfa），第二码"
@@ -817,6 +773,7 @@ std::shared_ptr<Label> Hint(TextRole role = TextRole::Muted)
 {
     auto label = MakeDescription(L"");
     label->SetRole(role);
+    label->SetMargin({});
     return label;
 }
 
@@ -825,12 +782,13 @@ std::shared_ptr<Label> Hint(TextRole role = TextRole::Muted)
 VisualPtr ShuangpinHelpcodeSection(PageContext &context)
 {
     SettingsModel *model = &context.model;
-    auto column = std::make_shared<Column>(0.0f);
+    auto column = Card();
     column->Add(MakeTitleBlock(L"双拼辅助码"));
-    column->Add(Spaced(MakeRow(L"双拼辅助码方案", L"", SchemeDropdown(context, "helpcode.shuangpin_helpcode_schema"))));
-    column->Add(Spaced(MakeRow(L"在候选窗口中显示双拼辅助码", L"",
-                               BindToggle(context, "helpcode.show_sp_helpcode_in_candidate_window"))));
-    column->Add(std::make_shared<Divider>());
+    column->Add(MakeRow(L"双拼辅助码方案", L"", SchemeDropdown(context, "helpcode.shuangpin_helpcode_schema")));
+    column->Add(MakeRow(L"在候选窗口中显示双拼辅助码", L"",
+                        BindToggle(context, "helpcode.show_sp_helpcode_in_candidate_window")));
+    // An empty <View borderTop>: a rule with the card's gap on both sides.
+    column->Add(std::make_shared<Divider>(Divider::Kind::Option));
 
     // The page and its controls live as long as the window; the sync below simply shares them.
     struct Controls
@@ -866,20 +824,13 @@ VisualPtr ShuangpinHelpcodeSection(PageContext &context)
     c->mid->SetOnSelect(
         [model, self](size_t index) { ChooseMid(*model, static_cast<MidMode>(index), self->noticeText); });
 
-    const auto spacedHint = [](const std::shared_ptr<Label> &label) {
-        label->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
-        return label;
-    };
-    c->endHint = spacedHint(Hint());
-    c->midHint = spacedHint(Hint());
-    column->Add(MakeRow(L"末尾辅助码", L"", c->end));
-    column->Add(c->endHint);
-    column->Add(Spaced(MakeRow(L"句中辅助码", L"", c->mid)));
-    column->Add(c->midHint);
+    c->endHint = Hint();
+    c->midHint = Hint();
+    column->Add(WithCaption(MakeRow(L"末尾辅助码", L"", c->end), c->endHint));
+    column->Add(WithCaption(MakeRow(L"句中辅助码", L"", c->mid), c->midHint));
 
     const auto box = [&column](const std::shared_ptr<Label> &label) {
         auto hideable = std::make_shared<Hideable>(label, false);
-        hideable->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         column->Add(hideable);
         return hideable;
     };
@@ -892,45 +843,44 @@ VisualPtr ShuangpinHelpcodeSection(PageContext &context)
     c->legacyBox = box(c->legacy);
 
     // 按键分配
-    auto keys = std::make_shared<Column>(0.0f);
-    keys->Add(std::make_shared<Divider>());
+    // <View borderTop paddingTop={3} gap={3}>
+    auto keys = std::make_shared<Column>(12.0f);
     keys->Add(MakeRow(L"按键分配", L"末尾和句中共用，每个键只能有一种用途", nullptr));
     for (const KeySpec &key : kKeys)
     {
         Dropdown::Options settings;
-        settings.minWidth = 110.0f;
-        settings.paddingLeft = 9.0f;
+        settings.fixedWidth = 260.0f;
         auto dropdown = std::make_shared<Dropdown>(std::vector<DropdownOption>{KeyOption("none")}, settings);
         const KeySpec *spec = &key;
-        dropdown->SetOnChanged(
-            [model, spec](size_t, const DropdownOption &option) { ApplyKeyChoice(*model, *spec, option.value); });
+        dropdown->SetOnChanged([model, spec, self](size_t, const DropdownOption &option) {
+            ApplyKeyChoice(*model, *spec, option.value, self->noticeText);
+        });
         auto row = std::make_shared<Hideable>(MakeRow(key.label, L"", dropdown, true), false);
-        row->SetMargin({0.0f, 12.0f, 0.0f, 0.0f});
         keys->Add(row);
         c->keyRows.push_back(row);
         c->keyDropdowns.push_back(dropdown);
     }
     c->keyNotes = Hint();
     c->keyNotesBox = std::make_shared<Hideable>(c->keyNotes, false);
-    c->keyNotesBox->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
     keys->Add(c->keyNotesBox);
     c->keyWarnings = Hint(TextRole::Danger);
     c->keyWarningsBox = std::make_shared<Hideable>(c->keyWarnings, false);
-    c->keyWarningsBox->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
     keys->Add(c->keyWarningsBox);
-    c->keys = std::make_shared<Hideable>(keys, false);
+    c->keys = std::make_shared<Hideable>(std::make_shared<RuledBox>(keys, 12.0f), false);
     column->Add(c->keys);
 
     auto endTrigger = std::make_shared<Column>(0.0f);
-    endTrigger->Add(std::make_shared<Divider>());
     endTrigger->Add(MakeRow(L"用引导键进入末尾辅助码",
                             L"句中辅助码选直接紧跟式时，在输入末尾敲末尾引导键（在上面的按键分配里把反引号或分号设成"
                             L"末尾引导键）会删掉各音节上的辅码、整理成纯双拼（如 uixulpb 敲 ; 变成 uiulpb;），再接一到"
                             L"两个辅码按末尾辅助码筛候选；退格删掉这个引导键时恢复原来的输入。前面每一节都要能看成"
                             L"「完整双拼 + 0~2 个辅码」，否则引导键仍当标点。微软、搜狗、紫光双拼里分号跟在字母后面时是"
                             L" ing 韵母，请改用反引号",
-                            BindToggle(context, "helpcode.shuangpin_direct_helpcode_end_trigger")));
-    c->endTrigger = std::make_shared<Dimmable>(endTrigger);
+                            BindToggle(context, kDirectEndTrigger, [model, self](bool) {
+                                self->noticeText.clear();
+                                YieldSecondThirdSemicolon(*model, self->noticeText);
+                            })));
+    c->endTrigger = std::make_shared<Dimmable>(std::make_shared<RuledBox>(endTrigger, 12.0f));
     column->Add(c->endTrigger);
 
     context.OnConfig([model, c]() {
@@ -975,7 +925,7 @@ VisualPtr ShuangpinHelpcodeSection(PageContext &context)
             c->keyDropdowns[i]->SetValue(choices.value);
         }
         c->keys->SetVisible(anyKey);
-        const std::wstring notes = KeyNotes(modes, keys);
+        const std::wstring notes = KeyNotes(modes, keys, model->GetBool(kSecondThirdSemicolon));
         c->keyNotes->SetText(notes);
         c->keyNotesBox->SetVisible(!notes.empty());
         const std::wstring warnings = KeyWarnings(modes, keys);
@@ -1005,8 +955,7 @@ VisualPtr PagingHelpcodeSection(PageContext &context)
     };
 
     SettingsModel *model = &context.model;
-    auto column = std::make_shared<Column>(0.0f);
-    column->Add(MakeTitleBlock(L"翻页触发辅助码"));
+    auto column = Card();
     auto hint = Hint();
     hint->SetText(
         L"翻过页（不在第一页）之后接着敲的字母不再当拼音，而是末尾辅助码，相当于在输入末尾补了一个末尾"
@@ -1014,15 +963,14 @@ VisualPtr PagingHelpcodeSection(PageContext &context)
         L"与上面末尾、句中辅助码的方式互不影响，可以同时开着。双拼要开着双拼辅助码（或直接紧跟式句中辅助码），"
         L"前面是一个个完整音节；全拼要开着全拼辅助码，每一节都是完整拼音。翻页键本身在快捷键页的「翻页方式」"
         L"里打开，没打开的组在这里置灰。");
-    hint->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
-    column->Add(hint);
+    column->Add(WithCaption(MakeTitle(L"翻页触发辅助码"), hint));
 
     std::vector<std::pair<std::shared_ptr<Dimmable>, const char *>> rows;
     for (const GroupSpec &group : kGroups)
     {
         // 子项字重（与「按键分配」各行一致），标题只留给这一节本身。
         auto row = std::make_shared<Dimmable>(MakeRow(group.label, L"", BindToggle(context, group.trigger), true));
-        column->Add(Spaced(row));
+        column->Add(row);
         rows.emplace_back(row, group.paging);
     }
     context.OnConfig([model, rows]() {
@@ -1059,6 +1007,28 @@ void CALLBACK RefreshTimeout(HWND, UINT, UINT_PTR id, DWORD)
 }
 } // namespace
 
+SemicolonLeaderUse SemicolonHelpcodeLeaderUse(const SettingsModel &model)
+{
+    // 与按键分配里分号那一行显示的用途一致（ChoicesFor）。
+    const HelpcodeModes modes = ReadModes(model);
+    const KeySpec &key = kKeys[static_cast<size_t>(KeyKind::Semicolon)];
+    SemicolonLeaderUse use;
+    use.end = EndTriggerKeysInUse(modes) && model.GetBool(key.endPath);
+    use.mid = modes.mid == MidMode::Trigger && model.GetBool(key.midPath);
+    use.lastEndKey = use.end && EndTriggerCount(model) == 1;
+    return use;
+}
+
+void ReleaseSemicolonHelpcodeLeader(SettingsModel &model)
+{
+    const SemicolonLeaderUse use = SemicolonHelpcodeLeaderUse(model);
+    const KeySpec &key = kKeys[static_cast<size_t>(KeyKind::Semicolon)];
+    if (use.end)
+        Set(model, key.endPath, false);
+    if (use.mid)
+        Set(model, key.midPath, false);
+}
+
 VisualPtr BuildHelpcodePage(PageContext &context)
 {
     PageBuilder page(L"辅助码");
@@ -1068,12 +1038,11 @@ VisualPtr BuildHelpcodePage(PageContext &context)
 
     // 全拼辅助码
     {
-        auto column = std::make_shared<Column>(0.0f);
+        auto column = Card();
         column->Add(MakeRow(L"全拼辅助码", L"", BindToggle(context, "helpcode.quanpin_helpcode")));
-        column->Add(
-            Spaced(MakeRow(L"全拼辅助码方案", L"", SchemeDropdown(context, "helpcode.quanpin_helpcode_schema"))));
-        column->Add(Spaced(MakeRow(L"在候选窗口中显示全拼辅助码", L"",
-                                   BindToggle(context, "helpcode.show_qp_helpcode_in_candidate_window"))));
+        column->Add(MakeRow(L"全拼辅助码方案", L"", SchemeDropdown(context, "helpcode.quanpin_helpcode_schema")));
+        column->Add(MakeRow(L"在候选窗口中显示全拼辅助码", L"",
+                            BindToggle(context, "helpcode.show_qp_helpcode_in_candidate_window")));
         page.AddSection(column);
     }
 
@@ -1097,7 +1066,7 @@ VisualPtr BuildHelpcodePage(PageContext &context)
         description->SetMargin({0.0f, 4.0f, 0.0f, 0.0f});
         left->Add(description);
         auto directory = std::make_shared<RichText>(std::vector<RichText::Run>{}, true);
-        // .helpcode-custom-directory { margin-top: 8px } on top of the description's 4px
+        // <View paddingTop={1}> on top of the column's 4px gap.
         directory->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
         auto directoryBox = std::make_shared<Hideable>(directory, false);
         left->Add(directoryBox);
@@ -1116,8 +1085,12 @@ VisualPtr BuildHelpcodePage(PageContext &context)
         HostServices *host = &context.host;
         auto actions = std::make_shared<Row>(8.0f);
         actions->SetAlign(Row::Align::Start);
-        actions->Add(std::make_shared<CustomButton>(L"打开目录", [model]() { model->Post("openHelpcodeDirectory"); }));
-        actions->Add(std::make_shared<CustomButton>(L"刷新方案", [model, host]() {
+        auto open = std::make_shared<Button>(L"打开目录", ButtonKind::Soft);
+        open->SetOnClick([model]() { model->Post("openHelpcodeDirectory"); });
+        actions->Add(open);
+        auto refresh = std::make_shared<Button>(L"刷新方案", ButtonKind::Soft);
+        actions->Add(refresh);
+        refresh->SetOnClick([model, host]() {
             // The host rescans the folder and answers with a snapshot; say so once it is
             // there, or report a failure after 5 seconds. A second click replaces the first.
             RefreshState &state = Refresh();
@@ -1127,7 +1100,7 @@ VisualPtr BuildHelpcodePage(PageContext &context)
             state.pending = true;
             state.timer = SetTimer(nullptr, 0, 5000, &RefreshTimeout);
             model->Post("configRequest");
-        }));
+        });
         context.OnConfig([model, host]() {
             RefreshState &state = Refresh();
             if (!state.pending)
@@ -1143,7 +1116,7 @@ VisualPtr BuildHelpcodePage(PageContext &context)
                             true);
         });
 
-        // .section-header:has(> .helpcode-custom-actions) { align-items: flex-start; gap: 16px }
+        // <View direction="row" gap={4} align="start">: the text, then the buttons 16px after it.
         auto header = std::make_shared<Row>(16.0f);
         header->SetAlign(Row::Align::Start);
         header->Add(left, 1.0f);

@@ -44,6 +44,7 @@ set(METASEQUOIA_IME_ENGINE_SOURCES
     direct_helpcode/spelling_graph.cpp
     english/english_dictionary.cpp
     english/english_spelling.cpp
+    japanese/japanese_completion.cpp
     japanese/japanese_matrix_search.cpp
     japanese/japanese_sentence_decoder.cpp
     japanese/romaji_converter.cpp
@@ -63,6 +64,9 @@ set(METASEQUOIA_IME_ENGINE_SOURCES
     providers/pinyin_candidate_provider.cpp
     providers/provider_registry.cpp
     providers/wubi_candidate_provider.cpp
+    providers/zhuyin_candidate_provider.cpp
+    zhuyin/zhuyin_conversion.cpp
+    zhuyin/zhuyin_dictionary.cpp
     quanpin/engine.cpp
     quanpin/latin_words.cpp
     quanpin/prefix_completion.cpp
@@ -75,6 +79,7 @@ set(METASEQUOIA_IME_ENGINE_SOURCES
     schemes/quanpin_scheme.cpp
     schemes/shuangpin_scheme.cpp
     schemes/wubi_scheme.cpp
+    schemes/zhuyin_scheme.cpp
     shuangpin/engine.cpp
     shuangpin/shuangpin_custom_profile.cpp
     shuangpin/shuangpin_dictionary.cpp
@@ -317,6 +322,20 @@ if(BUILD_TESTING)
     target_link_libraries(test_japanese_candidates PRIVATE MetasequoiaIme::Engine)
     add_test(NAME japanese_candidates COMMAND test_japanese_candidates)
 
+    add_executable(test_zhuyin_provider tests/src/test_zhuyin_provider.cpp)
+    if(MSVC)
+        target_compile_options(test_zhuyin_provider PRIVATE /utf-8)
+    endif()
+    target_link_libraries(test_zhuyin_provider PRIVATE MetasequoiaIme::Engine)
+    add_test(NAME zhuyin_provider COMMAND test_zhuyin_provider)
+
+    add_executable(test_zhuyin_scheme tests/src/test_zhuyin_scheme.cpp)
+    if(MSVC)
+        target_compile_options(test_zhuyin_scheme PRIVATE /utf-8)
+    endif()
+    target_link_libraries(test_zhuyin_scheme PRIVATE MetasequoiaIme::Engine)
+    add_test(NAME zhuyin_scheme COMMAND test_zhuyin_scheme)
+
     add_executable(test_local_modes tests/src/test_local_modes.cpp)
     target_link_libraries(test_local_modes PRIVATE MetasequoiaIme::Engine)
     add_test(NAME local_modes COMMAND test_local_modes)
@@ -350,6 +369,9 @@ if(BUILD_TESTING)
         add_executable(bench_key_latency_diag tests/src/bench_key_latency_diag.cpp)
         target_link_libraries(bench_key_latency_diag PRIVATE MetasequoiaIme::Engine)
     endif()
+
+    add_executable(eval_japanese_candidates EXCLUDE_FROM_ALL tests/src/eval_japanese_candidates.cpp)
+    target_link_libraries(eval_japanese_candidates PRIVATE MetasequoiaIme::Engine)
 
     # Sentence-level segmentation evaluation (tests/data/quanpin_sentence_cases.tsv); run by hand, not by ctest.
     add_executable(eval_quanpin_sentence tests/src/eval_quanpin_sentence.cpp)

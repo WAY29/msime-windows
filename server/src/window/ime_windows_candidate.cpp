@@ -318,11 +318,14 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         const POINT layoutCaret = GetCandidateLayoutCaret();
         ArmCaretFallback(hwnd);
         const bool showPreedit = GetConfiguredCandidateWindowPreeditStyle() != "empty";
-        const std::wstring preedit = GetPreeditWithCaretMarker();
+        japanese::PreeditRange confirmed;
+        const std::wstring preedit = GetPreeditWithCaretMarker(&confirmed);
         // Suppress a repaint that would reproduce the frame already on screen.
         // g_candidate_force_layout marks the cases (DPI / display change) where
         // the same content must still be re-laid out, so never dedup through it.
-        const std::wstring signaturePreedit = showPreedit ? preedit : std::wstring{};
+        std::wstring signaturePreedit = showPreedit ? preedit : std::wstring{};
+        if (showPreedit && confirmed.length)
+            signaturePreedit += L'\t' + std::to_wstring(confirmed.start) + L',' + std::to_wstring(confirmed.length);
         const CandidateFramePageState pageState{candidatePage->selected_index_in_page, candidatePage->page_index,
                                                 candidatePage->has_previous_page, candidatePage->has_next_page};
         const std::wstring frameSignature = CandidateFrameSignature(signaturePreedit, candidatePage->page_views,
@@ -643,6 +646,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const bool previous_fixed_width = GetConfiguredCandidateWindowFixedWidth();
             const double previous_fixed_width_ratio = GetConfiguredCandidateWindowFixedWidthRatio();
             const bool previous_fixed_height = GetConfiguredCandidateWindowFixedHeight();
+            const double previous_fixed_height_ratio = GetConfiguredCandidateWindowFixedHeightRatio();
             const bool previous_floating_toolbar = GetConfiguredFloatingToolbarEnabled();
             const bool previous_caret_state_indicator = GetConfiguredCaretStateIndicatorEnabled();
             const FloatingToolbarItemsConfig previous_floating_toolbar_items = GetConfiguredFloatingToolbarItems();
@@ -660,6 +664,7 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const bool previous_smart_punctuation_repeat_to_chinese =
                 GetConfiguredSmartPunctuationRepeatToChineseEnabled();
             const bool previous_paired_punctuation = GetConfiguredPairedPunctuationEnabled();
+            const bool previous_discard_spelling_on_blur = GetConfiguredDiscardSpellingOnBlurEnabled();
             const std::wstring previous_enumeration_comma = FormatEnumerationCommaWorkerPayload();
             const std::wstring previous_horizontal_arrow_selection = FormatHorizontalArrowSelectionWorkerPayload();
             const std::string previous_punctuation_lock = GetConfiguredPunctuationLock();
@@ -673,6 +678,9 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const std::wstring previous_direct_helpcode_end_trigger = FormatDirectHelpcodeEndTriggerWorkerPayload();
             const std::wstring previous_paging_helpcode = FormatPagingHelpcodeWorkerPayload();
             const std::wstring previous_v_mode = FormatVModeWorkerPayload();
+            const std::wstring previous_date_time_mode = FormatDateTimeModeWorkerPayload();
+            const std::wstring previous_chinese_ascii_spacing = FormatChineseAsciiSpacingWorkerPayload();
+            const std::wstring previous_candidate_select_keys = FormatCandidateSelectKeysWorkerPayload();
             const std::wstring previous_mid_sentence_helpcode_uppercase =
                 FormatMidSentenceHelpcodeUppercaseWorkerPayload();
             const std::wstring previous_end_helpcode_triggers = FormatEndHelpcodeTriggersWorkerPayload();
@@ -686,7 +694,12 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
             const std::string previous_default_font = GetConfiguredCandidateDefaultFont();
             const int previous_font_size = GetConfiguredCandidateFontSize();
             const int previous_preedit_font_size = GetConfiguredCandidateWindowPreeditFontSize();
+            const std::string previous_translation_font = GetConfiguredCandidateTranslationFont();
+            const int previous_translation_font_size = GetConfiguredCandidateTranslationFontSize();
             const std::string previous_cand_text_color = GetConfiguredCandidateTextColor();
+            const std::string previous_first_color = GetConfiguredFirstCandidateTextColor();
+            const bool previous_first_background = GetConfiguredFirstCandidateBackground();
+            const auto previous_japanese_candidate_style = GetConfiguredJapanesePreeditStyle(true);
             const auto previous_temporary_japanese_policy = FanyNamedPipe::TemporaryJapanesePolicy();
             const VoiceInputConfig previous_voice_input = GetConfiguredVoiceInput();
             if (ReloadImeConfigIfChanged())
@@ -732,16 +745,22 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 if (::is_global_wnd_cand_shown &&
                     (previous_layout != GetConfiguredCandidateWindowLayout() ||
                      previous_fit_content != GetConfiguredCandidateWindowFitContent() ||
+                     previous_japanese_candidate_style != GetConfiguredJapanesePreeditStyle(true) ||
                      previous_single_line != GetConfiguredCandidateWindowSingleLine() ||
                      previous_fixed_width != GetConfiguredCandidateWindowFixedWidth() ||
                      previous_fixed_width_ratio != GetConfiguredCandidateWindowFixedWidthRatio() ||
                      previous_fixed_height != GetConfiguredCandidateWindowFixedHeight() ||
+                     previous_fixed_height_ratio != GetConfiguredCandidateWindowFixedHeightRatio() ||
                      previous_candidate_skin != GetConfiguredCandidateSkin() ||
                      previous_theme_mode != GetConfiguredThemeMode() ||
                      previous_theme_cand != GetConfiguredThemeCand() || previous_font != GetConfiguredCandidateFont() ||
                      previous_font_size != GetConfiguredCandidateFontSize() ||
                      previous_preedit_font_size != GetConfiguredCandidateWindowPreeditFontSize() ||
-                     previous_cand_text_color != GetConfiguredCandidateTextColor()))
+                     previous_translation_font != GetConfiguredCandidateTranslationFont() ||
+                     previous_translation_font_size != GetConfiguredCandidateTranslationFontSize() ||
+                     previous_cand_text_color != GetConfiguredCandidateTextColor() ||
+                     previous_first_color != GetConfiguredFirstCandidateTextColor() ||
+                     previous_first_background != GetConfiguredFirstCandidateBackground()))
                 {
                     if (CandidatePresenter::Instance().IsBound())
                     {
@@ -818,6 +837,12 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                     BroadcastToTsfWorkerThreadViaNamedpipe(
                         Global::DataFromServerMsgTypeToTsfWorkerThread::PairedPunctuationChanged,
                         GetConfiguredPairedPunctuationEnabled() ? L"1" : L"0");
+                }
+                if (previous_discard_spelling_on_blur != GetConfiguredDiscardSpellingOnBlurEnabled())
+                {
+                    BroadcastToTsfWorkerThreadViaNamedpipe(
+                        Global::DataFromServerMsgTypeToTsfWorkerThread::DiscardSpellingOnBlurChanged,
+                        GetConfiguredDiscardSpellingOnBlurEnabled() ? L"1" : L"0");
                 }
                 if (previous_enumeration_comma != FormatEnumerationCommaWorkerPayload())
                 {
@@ -899,6 +924,24 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
                 {
                     BroadcastToTsfWorkerThreadViaNamedpipe(Global::DataFromServerMsgTypeToTsfWorkerThread::VModeChanged,
                                                            FormatVModeWorkerPayload());
+                }
+                if (previous_date_time_mode != FormatDateTimeModeWorkerPayload())
+                {
+                    BroadcastToTsfWorkerThreadViaNamedpipe(
+                        Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged,
+                        FormatDateTimeModeWorkerPayload());
+                }
+                if (previous_chinese_ascii_spacing != FormatChineseAsciiSpacingWorkerPayload())
+                {
+                    BroadcastToTsfWorkerThreadViaNamedpipe(
+                        Global::DataFromServerMsgTypeToTsfWorkerThread::ChineseAsciiSpacingChanged,
+                        FormatChineseAsciiSpacingWorkerPayload());
+                }
+                if (previous_candidate_select_keys != FormatCandidateSelectKeysWorkerPayload())
+                {
+                    BroadcastToTsfWorkerThreadViaNamedpipe(
+                        Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged,
+                        FormatCandidateSelectKeysWorkerPayload());
                 }
                 if (previous_mid_sentence_helpcode_uppercase != FormatMidSentenceHelpcodeUppercaseWorkerPayload())
                 {

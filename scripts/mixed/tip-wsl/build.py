@@ -161,7 +161,8 @@ def prepare(version):
     sdk_ids()
     for path in HERE.glob("*.cmake"):
         update(SRC / path.name, path.read_bytes())
-    for subdir in ("windows/src", "windows/image", "windows/tests", "engine/contracts"):
+    for subdir in ("windows/src", "windows/image", "windows/tests", "engine/contracts", "engine/japanese",
+                   "engine/utfcpp/source"):
         for copy in (SRC / subdir).rglob("*"):
             if copy.is_file() and not (ROOT / copy.relative_to(SRC)).is_file():
                 copy.unlink()

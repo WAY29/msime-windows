@@ -1,8 +1,11 @@
 #include "settings/native/native_page_dictionary_panel.h"
+#include "settings/native/native_settings_icons.h"
 
+#include "engine/contracts/long_commit_text.h"
 #include "ipc/candidate_display_text.h"
 #include "settings/foreign_dictionary.h"
 #include "msimeui/DeviceResources.h"
+#include "msimeui/Fonts.h"
 #include "msimeui/Window.h"
 
 #include <shobjidl.h>
@@ -24,9 +27,8 @@ namespace
 {
 constexpr size_t kNone = static_cast<size_t>(-1);
 constexpr size_t kPageSize = 100; // DICTIONARY_PAGE_SIZE
-// DictInput's trailing control: the gap on each side of it, and half the divider's height.
-constexpr float kTrailingInset = 5.0f;
-constexpr float kDividerHalfHeight = 10.0f;
+// DictInput's end-slot control sits 3px inside the field's border.
+constexpr float kTrailingInset = 3.0f;
 
 // 上一页的起点；第一页停在 0。
 size_t PreviousPageOffset(size_t offset)
@@ -34,54 +36,48 @@ size_t PreviousPageOffset(size_t offset)
     return offset >= kPageSize ? offset - kPageSize : 0;
 }
 
-// Table cells inherit the body's 16px.
+// Table cells: body-2.
 TextStyle CellStyle()
 {
-    TextStyle style;
-    style.size = kFontDefault;
+    TextStyle style = BodyStyle();
+    style.size = kFontBody;
+    style.lineHeight = kLineHeightBody;
     return style;
 }
 
 TextStyle HeaderStyle()
 {
     TextStyle style = CellStyle();
-    style.weight = DWRITE_FONT_WEIGHT_MEDIUM;
+    style.weight = kWeightBold;
     return style;
 }
 
-// `.dict-row-action` is a <button> without `font: inherit`: system font at 13.333px.
+// The row actions are <Button size="small" variant="ghost">: 12px medium label.
 TextStyle ActionStyle()
 {
     TextStyle style = ControlStyle();
-    style.size = 13.333f;
+    style.weight = kWeightMedium;
     return style;
 }
 
-constexpr float kCheckSize = 18.0f;
+constexpr float kCheckSize = 16.0f;
+// <Table.Cell>: 12px on every side; the check column has 16px at the sides.
+constexpr float kCellPadding = 12.0f;
+constexpr float kCheckInset = 16.0f;
+constexpr float kActionHeight = 26.0f;
 
-// 表格里的勾选框，外观与 CheckOption 一致：18px 圆角框、2px 边框、勾选时实心加白勾。
+// 表格里的勾选框，外观与 CheckOption 一致：16px 圆角框，未勾选时 1px 边框，勾选时实心加勾。
 void DrawCheckbox(msimeui::DeviceResources &dr, const RectF &box, bool checked, bool hot)
 {
     const Palette &p = CurrentPalette();
     if (checked)
     {
-        FillRounded(dr, box, 2.0f, p.checkboxChecked);
-        StrokeRounded(dr, box, 2.0f, p.checkboxChecked, 2.0f);
-        ID2D1RenderTarget *target = dr.GetRenderTarget();
-        if (ID2D1SolidColorBrush *white = dr.GetSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)))
-        {
-            const PointF center = {box.x + 2.0f + 4.0f + 3.0f, box.y + 2.0f + 1.0f + 5.5f};
-            D2D1_MATRIX_3X2_F previous;
-            target->GetTransform(&previous);
-            target->SetTransform(D2D1::Matrix3x2F::Rotation(45.0f) * D2D1::Matrix3x2F::Translation(center.x, center.y) *
-                                 previous);
-            target->FillRectangle(D2D1::RectF(1.0f, -5.5f, 3.0f, 5.5f), white);
-            target->FillRectangle(D2D1::RectF(-3.0f, 3.5f, 3.0f, 5.5f), white);
-            target->SetTransform(previous);
-        }
+        FillRounded(dr, box, 4.0f, p.bgPrimary);
+        DrawIcon(dr, icons::kCheck, box, p.onPrimary);
         return;
     }
-    StrokeRounded(dr, box, 2.0f, hot ? p.checkboxBorderHover : p.checkboxBorder, 2.0f);
+    FillRounded(dr, box, 4.0f, p.bgElevationBase);
+    StrokeRounded(dr, box, 4.0f, hot ? p.fgNeutralFaded : p.borderNeutral, CssBorder());
 }
 
 // Single-line text clipped with an ellipsis (text-overflow: ellipsis).
@@ -107,7 +103,8 @@ void DrawCell(msimeui::DeviceResources &dr, const std::wstring &text, const Text
         format->SetTrimming(&trimming, ellipsis.Get());
     }
     ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(factory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format.Get(), rect.width,
+    const std::wstring shown = msimeui::DisplayText(text);
+    if (FAILED(factory->CreateTextLayout(shown.c_str(), static_cast<UINT32>(shown.size()), format.Get(), rect.width,
                                          rect.height, layout.GetAddressOf())))
         return;
     if (ID2D1SolidColorBrush *brush = dr.GetSolidColorBrush(color))
@@ -216,6 +213,8 @@ std::wstring DictionaryLabel(const std::string &dictionary)
         return L"新世纪五笔词库";
     if (dictionary == "english")
         return L"英文词库";
+    if (dictionary == "japanese")
+        return L"日语词库";
     if (dictionary == "latin")
         return L"字母词";
     return {};
@@ -256,15 +255,13 @@ SizeF PageCard::Measure(const SizeF &availableSize)
 
 void PageCard::Render(msimeui::DeviceResources &dr)
 {
+    // The same <Card> as Section: both styles now share its look; only the padding differs.
     const Palette &p = CurrentPalette();
-    const bool dict = style_ == Style::DictCard;
-    const float radius = dict ? 12.0f : 8.0f;
-    msimeui::ShadowPass passes[2] = {};
-    for (int i = 0; i < p.cardShadowCount; ++i)
-        passes[i] = {p.cardShadow[i].sigma, p.cardShadow[i].alpha, 0.0f, p.cardShadow[i].offsetY};
-    shadow_.Render(dr.GetRenderTarget(), bounds_, radius, passes, static_cast<size_t>(p.cardShadowCount));
-    FillRounded(dr, bounds_, radius, dict ? p.cardBgSolid : Over(p.cardBg, p.chromeBg));
-    StrokeRounded(dr, bounds_, radius, dict ? p.borderStrong : p.border, 1.0f);
+    constexpr float kRadius = 10.0f;
+    const RectF box = bounds_;
+    shadow_.Render(dr, box, kRadius, p.shadowOutline, std::size(p.shadowOutline));
+    FillRounded(dr, box, kRadius, p.bgElevationBase);
+    StrokeRounded(dr, box, kRadius, p.borderNeutralFaded, 1.0f);
     msimeui::Container::Render(dr);
 }
 
@@ -273,7 +270,7 @@ void PageCard::Render(msimeui::DeviceResources &dr)
 // ---------------------------------------------------------------------------------
 DictInput::DictInput(float fontSize, std::wstring placeholder)
 {
-    box_ = std::make_shared<msimeui::TextBox>(42.0f, std::move(placeholder));
+    box_ = std::make_shared<msimeui::TextBox>(height_, std::move(placeholder));
     box_->SetMultiline(false);
     box_->SetFontSize(fontSize);
     box_->SetPlaceholderFontSize(fontSize);
@@ -304,7 +301,7 @@ void DictInput::SetMultiline(bool multiline)
 {
     box_->SetMultiline(multiline);
     multiline_ = multiline;
-    height_ = multiline ? 96.0f : 42.0f;
+    height_ = multiline ? 96.0f : 28.0f;
     box_->SetPreferredHeight(height_);
     appliedState_ = -1;
     InvalidateMeasure();
@@ -316,7 +313,15 @@ void DictInput::SetHeight(float height)
         return;
     height_ = height;
     box_->SetPreferredHeight(height_);
+    appliedState_ = -1;
     InvalidateMeasure();
+}
+
+void DictInput::SetFaded(bool faded)
+{
+    faded_ = faded;
+    appliedState_ = -1;
+    InvalidateVisual();
 }
 
 void DictInput::ApplyAppearance(bool focused)
@@ -327,16 +332,15 @@ void DictInput::ApplyAppearance(bool focused)
         return;
     appliedState_ = state;
     msimeui::TextBox::Appearance appearance;
-    appearance.cornerRadius = 8.0f;
+    // <TextField>: 4px radius, 10px (large: 12px) side padding; outline (elevation-base fill,
+    // neutral border) or faded (neutral-faded fill, no border); primary border while focused.
+    appearance.cornerRadius = 4.0f;
     appearance.borderWidth = CssBorder();
-    // Single line: padding 0 13px inside the 1px border, the line centered vertically.
-    // Multi-line: padding 10px 11px, so the first line sits where the single-line boxes'
-    // text does (about 10px under the border) instead of against the top border.
-    appearance.paddingX = (multiline_ ? 11.0f : 13.0f) + CssBorder();
-    appearance.paddingY = multiline_ ? 10.0f + CssBorder() : 0.0f;
-    appearance.fill = focused ? p.controlBg : p.surfaceSunken;
-    appearance.border = p.controlBorder;
-    appearance.focusBorder = p.accent;
+    appearance.paddingX = (height_ >= 36.0f ? 12.0f : 10.0f) + CssBorder();
+    appearance.paddingY = multiline_ ? 6.0f + CssBorder() : 0.0f;
+    appearance.fill = faded_ ? Over(p.bgNeutralFaded, p.bgElevationBase) : p.bgElevationBase;
+    appearance.border = faded_ ? appearance.fill : p.borderNeutral;
+    appearance.focusBorder = p.borderPrimary;
     appearance.text = p.text;
     appearance.selection = WithAlpha(p.accent, 0.45f);
     appearance.placeholder = p.textSubtle;
@@ -365,14 +369,14 @@ SizeF DictInput::Measure(const SizeF &availableSize)
         return {availableSize.width, height_};
     }
     trailingSize_ = trailing_->MeasureInLayout({availableSize.width * 0.5f, height_});
-    const float textWidth = std::max(availableSize.width - trailingSize_.width - kTrailingInset * 2.0f, 0.0f);
+    const float textWidth = std::max(availableSize.width - trailingSize_.width - kTrailingInset - CssBorder(), 0.0f);
     box_->MeasureInLayout({textWidth, height_});
     return {availableSize.width, height_};
 }
 
 float DictInput::DividerX() const
 {
-    return bounds_.x + bounds_.width - CssBorder() - kTrailingInset - trailingSize_.width - kTrailingInset;
+    return bounds_.x + bounds_.width - CssBorder() - kTrailingInset - trailingSize_.width;
 }
 
 void DictInput::Arrange(const RectF &finalRect)
@@ -385,7 +389,7 @@ void DictInput::Arrange(const RectF &finalRect)
     bounds_ = finalRect;
     const float divider = DividerX();
     box_->ArrangeInLayout({bounds_.x, bounds_.y, std::max(divider - bounds_.x, 0.0f), bounds_.height});
-    trailing_->ArrangeInLayout({divider + kTrailingInset, bounds_.y + (bounds_.height - trailingSize_.height) * 0.5f,
+    trailing_->ArrangeInLayout({divider, bounds_.y + (bounds_.height - trailingSize_.height) * 0.5f,
                                 trailingSize_.width, trailingSize_.height});
 }
 
@@ -394,24 +398,16 @@ void DictInput::Render(msimeui::DeviceResources &dr)
     const Palette &p = CurrentPalette();
     const bool focused = box_->IsFocused();
     ApplyAppearance(focused);
-    if (focused)
-    {
-        // box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 22%, transparent)
-        FillRounded(dr, Inflate(bounds_, 2.0f), 10.0f, WithAlpha(p.accent, 0.22f));
-    }
     if (!trailing_)
     {
         box_->Render(dr);
         return;
     }
-    // The chrome TextBox would draw for `.dict-input`, around the text and the trailing control.
-    FillRounded(dr, bounds_, 8.0f, focused ? p.controlBg : p.surfaceSunken);
-    StrokeRounded(dr, bounds_, 8.0f, focused ? p.accent : p.controlBorder, CssBorder());
+    // The chrome TextBox would draw, around the text and the end-slot control.
+    const D2D1_COLOR_F fill = faded_ ? Over(p.bgNeutralFaded, p.bgElevationBase) : p.bgElevationBase;
+    FillRounded(dr, bounds_, 4.0f, fill);
+    StrokeRounded(dr, bounds_, 4.0f, focused ? p.borderPrimary : (faded_ ? fill : p.borderNeutral), CssBorder());
     box_->Render(dr);
-    const float divider = DividerX();
-    const float middle = bounds_.y + bounds_.height * 0.5f;
-    DrawLine(dr, {divider, middle - kDividerHalfHeight}, {divider, middle + kDividerHalfHeight}, p.controlBorder,
-             CssBorder());
     trailing_->Render(dr);
 }
 
@@ -594,7 +590,7 @@ void DictTableHeader::SetAllSelected(bool selected)
 RectF DictTableHeader::CheckRect() const
 {
     const float top = bounds_.y + (bounds_.height - kCheckSize) * 0.5f;
-    return {bounds_.x + (kDictCheckColumn - kCheckSize) * 0.5f, top, kCheckSize, kCheckSize};
+    return {bounds_.x + kCheckInset, top, kCheckSize, kCheckSize};
 }
 
 bool DictTableHeader::HitCheck(const PointF &point) const
@@ -611,8 +607,8 @@ void DictTableHeader::SetSelectable(bool selectable)
 
 SizeF DictTableHeader::Measure(const SizeF &availableSize)
 {
-    // border-top of the wrap + 13px padding + line + 13px padding + border-bottom
-    return {availableSize.width, CssBorder() + 13.0f + LineHeight(HeaderStyle()) + 13.0f + CssBorder()};
+    // top rule + 12px padding + line + 12px padding + bottom rule
+    return {availableSize.width, CssBorder() + kCellPadding + LineHeight(HeaderStyle()) + kCellPadding + CssBorder()};
 }
 
 void DictTableHeader::Arrange(const RectF &finalRect)
@@ -624,23 +620,21 @@ void DictTableHeader::Render(msimeui::DeviceResources &dr)
 {
     const Palette &p = CurrentPalette();
     const float border = CssBorder();
-    FillRect(dr, bounds_, p.tableHeaderBg);
-    FillRect(dr, {bounds_.x, bounds_.y, bounds_.width, border}, p.border);
-    FillRect(dr, {bounds_.x, bounds_.y + bounds_.height - border, bounds_.width, border}, p.tableBorder);
+    FillRect(dr, {bounds_.x, bounds_.y, bounds_.width, border}, p.borderNeutralFaded);
+    FillRect(dr, {bounds_.x, bounds_.y + bounds_.height - border, bounds_.width, border}, p.borderNeutralFaded);
     const float width = std::max(bounds_.width - reserve_, 0.0f);
     const auto edges = columns_.Edges(width);
     const RectF row = {bounds_.x, bounds_.y + border, width, bounds_.height - border * 2.0f};
     if (selectable_)
         DrawCheckbox(dr, CheckRect(), allSelected_, hovered_);
-    DrawCell(dr, L"No.", HeaderStyle(), {row.x + edges[1] + 10.0f, row.y, edges[2] - edges[1] - 20.0f, row.height},
-             p.textMuted, true);
+    DrawCell(dr, L"No.", HeaderStyle(),
+             {row.x + edges[1] + kCellPadding, row.y, edges[2] - edges[1] - kCellPadding * 2.0f, row.height}, p.text,
+             false);
     for (size_t i = 0; i < 4; ++i)
     {
-        // th:last-child { padding-left: 26px }
-        const float left = row.x + edges[i + 2] + (i == 3 ? 26.0f : 18.0f);
-        const float right = row.x + edges[i + 3] - 18.0f;
-        DrawCell(dr, labels_[i], HeaderStyle(), {left, row.y, std::max(right - left, 0.0f), row.height}, p.textMuted,
-                 false);
+        const float left = row.x + edges[i + 2] + kCellPadding;
+        const float right = row.x + edges[i + 3] - kCellPadding;
+        DrawCell(dr, labels_[i], HeaderStyle(), {left, row.y, std::max(right - left, 0.0f), row.height}, p.text, false);
     }
 }
 
@@ -785,13 +779,14 @@ void DictTableBody::NotifySelection()
 
 float DictTableBody::RowHeight() const
 {
-    return 13.0f + LineHeight(CellStyle()) + 13.0f + CssBorder();
+    // The tallest cell is the 26px ghost button.
+    return kCellPadding + std::max(LineHeight(CellStyle()), kActionHeight) + kCellPadding + CssBorder();
 }
 
 SizeF DictTableBody::Measure(const SizeF &availableSize)
 {
     if (rows_.empty())
-        return {availableSize.width, 48.0f + LineHeight(CellStyle()) + 48.0f + CssBorder()};
+        return {availableSize.width, 24.0f + LineHeight(CellStyle()) + 24.0f + CssBorder()};
     return {availableSize.width, RowHeight() * static_cast<float>(rows_.size())};
 }
 
@@ -803,16 +798,17 @@ void DictTableBody::Arrange(const RectF &finalRect)
 RectF DictTableBody::ActionRect(size_t row, bool remove) const
 {
     const auto edges = columns_.Edges(bounds_.width);
-    const float lineHeight = LineHeight(ActionStyle());
     const float editWidth = MeasureTextWidth(L"编辑", ActionStyle()) + 16.0f;
     const float removeWidth = MeasureTextWidth(L"删除", ActionStyle()) + 16.0f;
-    const float height = lineHeight + 8.0f;
+    const float height = kActionHeight;
     const float top = bounds_.y + RowHeight() * static_cast<float>(row);
     const float y = top + (RowHeight() - CssBorder() - height) * 0.5f;
     const float width = remove ? removeWidth : editWidth;
     const float left = bounds_.x + edges[5];
     const float right = bounds_.x + edges[6];
-    float x = left + 18.0f + (remove ? editWidth : 0.0f);
+    // 幽灵按钮左右各有 8px 内边距：按钮整体左移 8，让「编辑」两字与表头「操作」左对齐。
+    constexpr float kActionPaddingX = 8.0f;
+    float x = left + kCellPadding - kActionPaddingX + (remove ? editWidth + columns_.actionGap : 0.0f);
     // 表窄到操作列被压完时，按钮不能照旧按列起点摆：钳回表内，否则会被画到表外裁掉。
     if (x + width > right)
         x = std::max(left, right - width);
@@ -822,8 +818,7 @@ RectF DictTableBody::ActionRect(size_t row, bool remove) const
 RectF DictTableBody::CheckRect(size_t row) const
 {
     const float top = bounds_.y + RowHeight() * static_cast<float>(row);
-    return {bounds_.x + (kDictCheckColumn - kCheckSize) * 0.5f, top + (RowHeight() - CssBorder() - kCheckSize) * 0.5f,
-            kCheckSize, kCheckSize};
+    return {bounds_.x + kCheckInset, top + (RowHeight() - CssBorder() - kCheckSize) * 0.5f, kCheckSize, kCheckSize};
 }
 
 void DictTableBody::Render(msimeui::DeviceResources &dr)
@@ -834,8 +829,8 @@ void DictTableBody::Render(msimeui::DeviceResources &dr)
     {
         const float height = bounds_.height;
         DrawCell(dr, empty_, CellStyle(), {bounds_.x + 48.0f, bounds_.y, bounds_.width - 96.0f, height - border},
-                 p.textSubtle, true);
-        FillRect(dr, {bounds_.x, bounds_.y + height - border, bounds_.width, border}, p.tableBorder);
+                 p.fgNeutralFaded, true);
+        FillRect(dr, {bounds_.x, bounds_.y + height - border, bounds_.width, border}, p.borderNeutralFaded);
         return;
     }
     const auto edges = columns_.Edges(bounds_.width);
@@ -849,11 +844,12 @@ void DictTableBody::Render(msimeui::DeviceResources &dr)
         if (!readOnly_)
             DrawCheckbox(dr, CheckRect(r), IsSelected(r), hoveredCheck_ == r);
         DrawCell(dr, std::to_wstring(firstIndex_ + r + 1), CellStyle(),
-                 {row.x + edges[1] + 10.0f, row.y, edges[2] - edges[1] - 20.0f, textHeight}, p.textMuted, true);
+                 {row.x + edges[1] + kCellPadding, row.y, edges[2] - edges[1] - kCellPadding * 2.0f, textHeight},
+                 p.fgNeutralFaded, false);
         for (size_t c = 0; c < 3; ++c)
         {
-            const float left = row.x + edges[c + 2] + 18.0f;
-            const float right = row.x + edges[c + 3] - 18.0f;
+            const float left = row.x + edges[c + 2] + kCellPadding;
+            const float right = row.x + edges[c + 3] - kCellPadding;
             DrawCell(dr, rows_[r][c], CellStyle(), {left, row.y, std::max(right - left, 0.0f), textHeight}, p.text,
                      false);
         }
@@ -861,14 +857,14 @@ void DictTableBody::Render(msimeui::DeviceResources &dr)
         {
             if (readOnly_)
                 break;
+            // <Button size="small" variant="ghost" color="primary|critical">
             const RectF action = ActionRect(r, remove);
             const bool hot = hovered_.first == r && hovered_.second == remove;
-            D2D1_COLOR_F color = p.textMuted;
             if (hot)
-                color = remove ? p.dangerHover : p.text;
-            DrawCell(dr, remove ? L"删除" : L"编辑", ActionStyle(), action, color, true);
+                FillRounded(dr, action, 4.0f, remove ? p.bgCriticalFaded : p.bgPrimaryFaded);
+            DrawCell(dr, remove ? L"删除" : L"编辑", ActionStyle(), action, remove ? p.fgCritical : p.fgPrimary, true);
         }
-        FillRect(dr, {row.x, row.y + rowHeight - border, row.width, border}, p.tableBorder);
+        FillRect(dr, {row.x, row.y + rowHeight - border, row.width, border}, p.borderNeutralFaded);
     }
 }
 
@@ -989,7 +985,8 @@ float DictTableScroll::MaxHeight() const
     // max-height: clamp(180px, calc(100vh - 350px), 550px)
     RECT client{};
     GetClientRect(host_.Hwnd(), &client);
-    const float scale = static_cast<float>(GetDpiForWindow(host_.Hwnd())) / 96.0f;
+    // Pixels per layout unit, which includes the page zoom.
+    const float scale = LayoutScale();
     const float viewport = static_cast<float>(client.bottom - client.top) / std::max(scale, 0.01f);
     return std::clamp(viewport - 350.0f, 180.0f, 550.0f);
 }
@@ -1068,37 +1065,15 @@ msimeui::Visual *DictTableScroll::FindFocusableAt(const PointF &point)
 // ---------------------------------------------------------------------------------
 // Files
 // ---------------------------------------------------------------------------------
-std::optional<std::wstring> PickAndReadTextFile(HWND owner, bool allowYaml, bool &readFailed)
+std::optional<std::wstring> DictionaryPanel::ReadDictionaryFile(const std::filesystem::path &path, bool &readFailed)
 {
     readFailed = false;
-    std::filesystem::path selected;
-    ComPtr<IFileOpenDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
-        return std::nullopt;
-    const COMDLG_FILTERSPEC withYaml[] = {{L"词库文件 (*.txt;*.yaml;*.yml)", L"*.txt;*.yaml;*.yml"},
-                                          {L"所有文件", L"*.*"}};
-    const COMDLG_FILTERSPEC textOnly[] = {{L"文本文件 (*.txt)", L"*.txt"}, {L"所有文件", L"*.*"}};
-    if (allowYaml)
-        dialog->SetFileTypes(ARRAYSIZE(withYaml), withYaml);
-    else
-        dialog->SetFileTypes(ARRAYSIZE(textOnly), textOnly);
-    DWORD options = 0;
-    if (SUCCEEDED(dialog->GetOptions(&options)))
-        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-    ComPtr<IShellItem> item;
-    if (FAILED(dialog->Show(owner)) || FAILED(dialog->GetResult(&item)))
-        return std::nullopt;
-    PWSTR path = nullptr;
-    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-        return std::nullopt;
-    selected = path;
-    CoTaskMemFree(path);
-
-    std::ifstream file(selected, std::ios::binary);
+    // 批量导入一次只读一个文件：内容留在局部变量里，请求发出去就释放，几十 MB 的 txt 不会攒成一堆。
+    std::ifstream file(path, std::ios::binary);
     if (!file)
     {
         readFailed = true;
-        return std::wstring();
+        return std::nullopt;
     }
     const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     bool ok = true;
@@ -1106,7 +1081,7 @@ std::optional<std::wstring> PickAndReadTextFile(HWND owner, bool allowYaml, bool
     if (!ok)
     {
         readFailed = true;
-        return std::wstring();
+        return std::nullopt;
     }
     return text;
 }
@@ -1158,6 +1133,23 @@ std::wstring PageStatus(size_t offset, size_t count, size_t total)
                  : L"没有结果，共计 " + std::to_wstring(total) + L" 条";
 }
 
+namespace
+{
+// <Table border>: a rounded neutral-faded frame over the table; the header's top rule sits
+// under the frame's own top edge.
+class TableFrame : public msimeui::Container
+{
+  public:
+    explicit TableFrame(VisualPtr child) : msimeui::Container(std::move(child))
+    {
+    }
+    void Render(msimeui::DeviceResources &dr) override
+    {
+        msimeui::Container::Render(dr);
+        StrokeRounded(dr, bounds_, 4.0f, CurrentPalette().borderNeutralFaded, CssBorder());
+    }
+};
+} // namespace
 DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
     : context_(context), kind_(kind), dictionary_(kind == Kind::Quick  ? "quick"
                                                   : kind == Kind::Seed ? "seeds"
@@ -1168,7 +1160,10 @@ DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
 {
     DictColumns columns;
     if (kind_ == Kind::Quick)
+    {
         columns.percents = {0.20f, 0.34f, 0.15f};
+        columns.actionGap = 4.0f;
+    }
     search_ = std::make_shared<DictInput>(kFontDefault, kind_ == Kind::Quick ? L"输入编码" : L"");
     search_->SetOnSubmit([this]() { Query(0, true); });
     // 清空搜索框就回到默认视图。输入过程中不查，否则每敲一个键都要打一次库。
@@ -1180,12 +1175,9 @@ DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
     if (kind_ == Kind::Quick)
     {
         Dropdown::Options options;
-        options.embedded = true;
+        // <Select width={28}> in the TextField's end slot.
         options.checkSelected = true;
-        options.minWidth = 0.0f;
-        options.paddingLeft = 8.0f;
-        options.paddingRight = 8.0f;
-        options.menuMinWidth = 112.0f;
+        options.fixedWidth = 112.0f;
         match_ = std::make_shared<Dropdown>(
             std::vector<DropdownOption>{{L"前缀匹配", "prefix"}, {L"精确匹配", "exact"}}, options);
         match_->SetValue("prefix");
@@ -1198,9 +1190,15 @@ DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
             }
         });
         search_->SetTrailing(match_);
+        search_->SetHeight(32.0f);
     }
-    TextStyle hint;
-    hint.size = 13.0f;
+    else
+    {
+        // <TextField size="large" variant="faded">
+        search_->SetFaded(true);
+        search_->SetHeight(36.0f);
+    }
+    TextStyle hint = CaptionStyle();
     hint.wrap = true;
     hint_ = std::make_shared<Label>(
         kind_ == Kind::Quick ? L"编码只能包含英文字母；触发键 K "
@@ -1209,8 +1207,10 @@ DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
                                L"单行输入框会忽略换行"
                              : L"",
         hint, TextRole::Muted);
-    // .dict-hint { padding: 0 22px 16px }
-    hint_->SetMargin({22.0f, 0.0f, 22.0f, 16.0f});
+    // The full-bleed dictionary card insets it 16px; the quick-phrase card's gap spaces it.
+    hint_->SetMargin(kind_ == Kind::Quick ? Thickness{} : Thickness{16.0f, 0.0f, 16.0f, 16.0f});
+    if (kind_ == Kind::Dictionary)
+        dictionaryHint_ = std::make_shared<Hideable>(hint_, true);
     header_ = std::make_shared<DictTableHeader>(columns);
     body_ = std::make_shared<DictTableBody>(columns);
     header_->SetOnSelectAll([this]() {
@@ -1254,8 +1254,7 @@ DictionaryPanel::DictionaryPanel(PageContext &context, Kind kind)
     scroll_ = std::make_shared<DictTableScroll>(body_, context_.host);
     scroll_->SetOnScrollbarReserve([this](float reserve) { header_->SetScrollbarReserve(reserve); });
 
-    TextStyle status;
-    status.size = kFontDefault;
+    TextStyle status = CellStyle();
     status_ = std::make_shared<Label>(L"", status);
     first_ = std::make_shared<Button>(L"首页", ButtonKind::Neutral);
     previous_ = std::make_shared<Button>(L"上一页", ButtonKind::Neutral);
@@ -1308,25 +1307,35 @@ void DictionaryPanel::AddTo(Column &column)
             panel->EnsureLoaded();
     });
     // 种子词库没有搜索、批量导入和新增：来源的选择、启停和「删除选中」在 SeedDictionaryManager 的工具栏里。
+    const bool quick = kind_ == Kind::Quick;
     if (kind_ != Kind::Seed)
     {
-        // `.dict-toolbar` 拆成两行：搜索框和「查询」一行，表格级操作一行。原来五个控件挤在一行，
-        // 最窄窗口（设置窗最小 600 DIP，工具栏内宽只剩 330 上下）放不下，`Row` 又不裁剪，
-        // 末尾的按钮会被压成 0 宽或越过卡片边框。操作那一行还允许换行，再窄也不会溢出去。
+        // 搜索框和「查询」一行，表格级操作一行；操作那一行允许换行，最窄的窗口里也不会溢出卡片。
         auto toolbar = std::make_shared<Column>(10.0f);
-        // .dict-toolbar { padding: 20px 22px 10px }
-        toolbar->SetPadding({22.0f, 20.0f, 22.0f, 10.0f});
+        // 快捷短语卡片：<View gap={2.5} paddingTop={2}>，卡片自己的 16px 内边距之内。
+        // 词库卡片通栏：<View gap={2.5} paddingInline={4} paddingTop={5} paddingBottom={2.5}>。
+        if (quick)
+            toolbar->SetMargin({0.0f, 8.0f, 0.0f, 0.0f});
+        else
+            toolbar->SetPadding({16.0f, 20.0f, 16.0f, 10.0f});
         auto searchRow = std::make_shared<Row>(10.0f);
+        searchRow->SetAlign(Row::Align::Center);
         auto searchButton = std::make_shared<Button>(L"查询", ButtonKind::Neutral);
         searchButton->SetOnClick([this]() { Query(0, true); });
+        // 词库卡片 <View width="360px">：搜索框仍按 grow 吃剩余宽度（窄窗口里先让「查询」站住），
+        // 整行封顶到 360 + 间距 + 按钮宽，宽窗口里搜索框就停在 360。
         searchRow->Add(search_, 1.0f);
         searchRow->Add(searchButton);
+        if (!quick)
+        {
+            searchRow->SetMaxWidth(360.0f + 10.0f + searchButton->Measure({10000.0f, 10000.0f}).width);
+            searchRow->SetHorizontalAlignment(msimeui::HorizontalAlignment::Leading);
+        }
         auto actions = std::make_shared<Row>(10.0f);
         actions->SetWrap(true, 10.0f);
         auto importButton = std::make_shared<Button>(L"批量导入", ButtonKind::Neutral);
         importButton->SetOnClick([this]() { Import("import"); });
-        auto addButton =
-            std::make_shared<Button>(kind_ == Kind::Quick ? L"新增短语" : L"新增词条", ButtonKind::Primary);
+        auto addButton = std::make_shared<Button>(quick ? L"新增短语" : L"新增词条", ButtonKind::Primary);
         addButton->SetOnClick([this]() { OpenDialog(nullptr); });
         actions->Add(importButton);
         actions->Add(removeSelected_);
@@ -1334,33 +1343,46 @@ void DictionaryPanel::AddTo(Column &column)
         toolbar->Add(searchRow);
         toolbar->Add(actions);
         column.Add(toolbar);
-        column.Add(hint_);
+        if (dictionaryHint_)
+            column.Add(dictionaryHint_);
+        else
+            column.Add(hint_);
     }
     else
     {
         // 种子词库：说明在左、「删除选中」在右，同一行贴着表格，勾选和批量删除挨在一起。
         hint_->SetMargin({});
         auto hintRow = std::make_shared<Row>(16.0f);
-        hintRow->SetPadding({22.0f, 0.0f, 22.0f, 12.0f});
+        hintRow->SetAlign(Row::Align::Center);
+        hintRow->SetPadding({16.0f, 0.0f, 16.0f, 12.0f});
         hintRow->Add(hint_, 1.0f);
         hintRow->Add(removeSelected_);
         column.Add(hintRow);
     }
-    column.Add(header_);
-    column.Add(scroll_);
 
-    // .dict-pagination { gap: 8px; margin: 12px 0; padding: 0 18px }
+    // 快捷短语的表格是卡片里一块带边框的 <Table border>；词库卡片里的表格通栏，上下各一条分隔线。
     auto pager = std::make_shared<Row>(8.0f);
-    pager->SetPadding({18.0f, 0.0f, 18.0f, 0.0f});
-    pager->SetMargin({0.0f, 12.0f, 0.0f, 12.0f});
+    pager->SetAlign(Row::Align::Center);
     pager->Add(status_, 1.0f);
     pager->Add(first_);
     pager->Add(previous_);
     pager->Add(next_);
     pager->Add(last_);
+    if (quick)
+    {
+        auto table = std::make_shared<Column>(0.0f);
+        table->Add(header_);
+        table->Add(scroll_);
+        column.Add(std::make_shared<TableFrame>(table));
+        column.Add(pager);
+        return;
+    }
+    column.Add(header_);
+    column.Add(scroll_);
+    // <View direction="row" align="center" gap={2} paddingInline={4} paddingBlock={3}>
+    pager->SetPadding({16.0f, 12.0f, 16.0f, 12.0f});
     column.Add(pager);
 }
-
 void DictionaryPanel::EnsureLoaded()
 {
     if (loaded_)
@@ -1378,7 +1400,7 @@ std::array<std::wstring, 4> DictionaryPanel::HeaderLabels() const
         return {L"读音", L"词条", L"权重", L"操作"};
     if (dictionary_ == "english")
         return {L"单词", L"显示内容", L"权重", L"操作"};
-    if (dictionary_ == "latin")
+    if (dictionary_ == "latin" || dictionary_ == "japanese")
         return {L"读音", L"词条", L"权重", L"操作"};
     return {L"编码", L"词条", L"权重", L"操作"};
 }
@@ -1398,15 +1420,19 @@ void DictionaryPanel::SetDictionary(const std::string &dictionary)
     const bool quanpin = dictionary_ == "quanpin";
     const bool latin = dictionary_ == "latin";
     search_->SetText(L"");
-    search_->SetPlaceholder(english   ? L"输入英文前缀，例如 meta"
-                            : quanpin ? L"输入完整全拼，例如 nihao"
-                            : latin   ? L"输入要敲的字母前缀，例如 txu"
-                                      : L"输入五笔编码前缀");
+    search_->SetPlaceholder(english                     ? L"输入英文前缀，例如 meta"
+                            : quanpin                   ? L"输入完整全拼，例如 nihao"
+                            : dictionary_ == "japanese" ? L"搜索读音"
+                            : latin                     ? L"输入要敲的字母前缀，例如 txu"
+                                                        : L"输入五笔编码前缀");
+    if (dictionaryHint_)
+        dictionaryHint_->SetVisible(dictionary_ != "japanese");
     hint_->SetText(
         english ? L"按英文前缀查询；批量导入格式为：单词<Tab>显示内容<Tab>权重（兼容无权重的两列文件）"
         : quanpin ? L"全拼新增会校验拼音合法性、汉字数量和重复词条；批量导入格式为：词语<Tab>全拼[<Tab>权重]（兼容 "
                     L"Rime userdb.txt / dict.yaml，全拼可用空格或 ' 分音节；含英文字母的词自动按字母词导入）。"
                     L"权重列按文件内的高低换算成 10～1000，没写权重的记 10"
+        : dictionary_ == "japanese" ? L""
         : latin
             ? L"字母词由英文字母和汉字组成（T恤、卡拉OK），字母照原样敲、汉字敲全拼；内置字母词只能查询。"
               L"读音写成 t'xu 或 T xu，留空则自动注音；批量导入格式为：词语[<Tab>读音[<Tab>权重]]，"
@@ -1574,23 +1600,19 @@ void DictionaryPanel::DeleteSelected()
 
 void DictionaryPanel::Import(const std::string &action)
 {
+    if (batch_)
+    {
+        context_.host.ShowToast(L"正在导入词库，请稍候", true);
+        return;
+    }
+    // 先定下这次导入的目标词库：文件对话框是模态的，但配置变更仍可能在它打开期间到达，
+    // 之后写进哪个词库必须按点下去那一刻算。
     const std::string target = dictionary_;
-    bool failed = false;
-    const auto content =
-        PickAndReadTextFile(context_.host.Hwnd(), kind_ == Kind::Dictionary && action == "import", failed);
-    if (!content)
-        return;
-    if (failed)
-    {
-        context_.host.ShowToast(L"读取文件失败", false);
-        return;
-    }
-    if (Trim(*content).empty())
-    {
-        context_.host.ShowToast(L"文件内容为空", false);
-        return;
-    }
-    Post(action, {{"dictionary", target}, {"content", Narrow(*content)}});
+    // 与改动前的对话框同一组过滤器：整库导入收 yaml，纯汉字导入只收 txt。
+    const bool allowYaml = kind_ == Kind::Dictionary && action == "import";
+    const wchar_t *filterName = allowYaml ? L"词库文件 (*.txt;*.yaml;*.yml)" : L"文本文件 (*.txt)";
+    const wchar_t *filterPattern = allowYaml ? L"*.txt;*.yaml;*.yml" : L"*.txt";
+    StartImportBatch(action, target, context_.host.PickFiles(L"选择词库文件", filterName, filterPattern), {}, {});
 }
 
 void DictionaryPanel::ImportForeign(const std::string &format, const std::string &name)
@@ -1598,40 +1620,161 @@ void DictionaryPanel::ImportForeign(const std::string &format, const std::string
     const ForeignDictionary::Format *info = ForeignDictionary::FindFormat(format);
     if (!info)
         return;
-    for (const auto &item : pending_)
+    if (batch_)
     {
-        if (item.second.action == "importForeign")
+        context_.host.ShowToast(L"正在导入词库，请稍候", true);
+        return;
+    }
+    PickedFiles picked =
+        context_.host.PickFiles(std::wstring(L"选择") + info->label, info->filterName, info->filterPattern);
+    // 一次选了多个文件时「这一个来源叫什么」没有答案：每个文件各用自己的文件名，丢掉输入框里的名称。
+    const std::string target = picked.paths.size() + picked.unresolved > 1 ? std::string{} : name;
+    StartImportBatch("importForeign", "quanpin", std::move(picked), format, target);
+}
+
+void DictionaryPanel::StartImportBatch(std::string action, std::string dictionary, PickedFiles picked,
+                                       std::string format, std::string name)
+{
+    if (picked.paths.empty() && picked.unresolved == 0)
+        return;
+    ImportBatch batch;
+    batch.action = std::move(action);
+    batch.dictionary = std::move(dictionary);
+    for (const std::wstring &path : picked.paths)
+        batch.files.emplace_back(path);
+    batch.format = std::move(format);
+    batch.name = std::move(name);
+    // 取不到路径的项在开批时就记成失败文件：它们不发请求，但收尾汇总要算上，不能悄悄少几个。
+    batch.unresolved = picked.unresolved;
+    if (batch.unresolved > 0)
+    {
+        batch.failed_files = batch.unresolved;
+        batch.message = L"无法取得所选文件的路径";
+        batch.problems.push_back(std::to_wstring(batch.unresolved) + L" 个所选项无法取得文件路径");
+    }
+    // 大词库要读、解析、逐条校验写库，几十万条得十几秒，先告诉用户在做了；整批只弹这一次。
+    // 单选的 import/importHans 改动前没有这句，结果紧跟着就到，照旧不弹。
+    const bool announce = batch.action == "importForeign" || batch.files.size() + batch.unresolved > 1;
+    batch_ = std::move(batch);
+    if (announce)
+        context_.host.ShowToast(L"正在导入词库，请稍候", true);
+    AdvanceImport();
+}
+
+void DictionaryPanel::AdvanceImport()
+{
+    if (!batch_)
+        return;
+    while (batch_->next < batch_->files.size())
+    {
+        const std::filesystem::path &path = batch_->files[batch_->next];
+        if (batch_->action == "importForeign")
         {
-            context_.host.ShowToast(L"正在导入词库，请稍候", true);
+            // 外国词库只传路径：服务端自己读、自己开事务，面板不解析格式。
+            Json data = {{"dictionary", "quanpin"}, {"format", batch_->format}, {"path", Narrow(path.wstring())}};
+            if (!batch_->name.empty())
+                data["name"] = batch_->name;
+            batch_->requestId = Post(batch_->action, std::move(data));
             return;
         }
+        bool readFailed = false;
+        const std::optional<std::wstring> content = ReadDictionaryFile(path, readFailed);
+        // 读不出来的文件不占一次往返：记一笔，接着下一个，最后并进同一句汇总。
+        if (!content || readFailed)
+        {
+            ++batch_->failed_files;
+            // 单选时说的还是改动前那句（不带文件名），多选才需要点名是哪个文件。
+            batch_->message = L"读取文件失败";
+            if (batch_->problems.size() < 2)
+                batch_->problems.push_back(path.filename().wstring() + L"：读取文件失败");
+        }
+        else if (Trim(*content).empty())
+        {
+            ++batch_->failed_files;
+            batch_->message = L"文件内容为空";
+            if (batch_->problems.size() < 2)
+                batch_->problems.push_back(path.filename().wstring() + L"：文件内容为空");
+        }
+        else
+        {
+            // 一个文件一个请求、一个事务：同一时刻只有这一份内容在内存里。
+            batch_->requestId =
+                Post(batch_->action, {{"dictionary", batch_->dictionary}, {"content", Narrow(*content)}});
+            return;
+        }
+        ++batch_->next;
     }
+    FinishImport();
+}
 
-    ComPtr<IFileOpenDialog> dialog;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+void DictionaryPanel::FinishImport()
+{
+    if (!batch_)
         return;
-    const std::wstring title = std::wstring(L"选择") + info->label;
-    const COMDLG_FILTERSPEC filters[] = {{info->filterName, info->filterPattern}, {L"所有文件", L"*.*"}};
-    dialog->SetTitle(title.c_str());
-    dialog->SetFileTypes(ARRAYSIZE(filters), filters);
-    DWORD options = 0;
-    if (SUCCEEDED(dialog->GetOptions(&options)))
-        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
-    ComPtr<IShellItem> item;
-    if (FAILED(dialog->Show(context_.host.Hwnd())) || FAILED(dialog->GetResult(&item)))
-        return;
-    PWSTR path = nullptr;
-    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
-        return;
-    const std::wstring selected = path;
-    CoTaskMemFree(path);
-
-    // 大词库要读、解析、逐条校验写库，几十万条得十几秒，先告诉用户在做了。
-    context_.host.ShowToast(L"正在导入词库，请稍候", true);
-    Json data = {{"dictionary", "quanpin"}, {"format", format}, {"path", Narrow(selected)}};
-    if (!name.empty())
-        data["name"] = name;
-    Post("importForeign", std::move(data));
+    // 用户选中的项数：取不到路径的也算，否则汇总里的文件数对不上用户刚选的。
+    const size_t files = batch_->files.size() + batch_->unresolved;
+    const auto described = [this]() {
+        std::wstring joined;
+        for (size_t i = 0; i < batch_->problems.size(); ++i)
+        {
+            if (i)
+                joined += L"；";
+            joined += batch_->problems[i];
+        }
+        return joined;
+    };
+    // 进了库的那些文件的条目数：部分文件失败时也要说，否则文件内的坏行让 toast 变红却不提一句。
+    const auto counted = [this]() {
+        std::wstring counts = L"共导入 " + std::to_wstring(batch_->imported) + L" 条";
+        if (batch_->skipped > 0)
+            counts += L"，跳过 " + std::to_wstring(batch_->skipped) + L" 条";
+        if (batch_->failed_entries > 0)
+            counts += L"，失败 " + std::to_wstring(batch_->failed_entries) + L" 条";
+        return counts;
+    };
+    std::wstring text;
+    // 单选时服务端文案就是最完整的说明（含「第 N 条」，失败时也是），原样用它：
+    // 选一个文件的行为必须与改动前逐字节一致。
+    if (files == 1)
+    {
+        text = batch_->message;
+    }
+    else if (batch_->ok_files == 0)
+        text = std::to_wstring(files) + L" 个文件导入失败：" + described();
+    else if (batch_->failed_files > 0)
+        text = std::to_wstring(files) + L" 个文件中有 " + std::to_wstring(batch_->ok_files) + L" 个导入完成（" +
+               counted() + L"），" + std::to_wstring(batch_->failed_files) + L" 个文件失败：" + described();
+    else
+        text = std::to_wstring(files) + L" 个文件导入完成，" + counted();
+    if (files > 1 && batch_->action == "importForeign" && !batch_->created.empty())
+    {
+        text += L"，新建词库：";
+        for (size_t i = 0; i < batch_->created.size() && i < 3; ++i)
+        {
+            if (i)
+                text += L"、";
+            text += batch_->created[i];
+        }
+        if (batch_->created.size() > 3)
+            text += L"…";
+    }
+    // 有文件或条目失败就不是全绿：部分成功也不该报成成功。
+    const bool success = batch_->failed_files == 0 && batch_->failed_entries == 0;
+    // 批次进行中用户切了词库：点名词库，否则「全拼不合法」不知道说的是哪一个。
+    const std::wstring label = DictionaryLabel(batch_->dictionary);
+    if (kind_ == Kind::Dictionary && batch_->dictionary != dictionary_ && !label.empty())
+        text = label + L"：" + text;
+    context_.host.ShowToast(text, success);
+    // 快捷短语用模态框编辑：只在导入成功时关，失败就留着用户还没保存的内容。
+    if (success && kind_ == Kind::Quick && dialogOpen_)
+    {
+        dialogOpen_ = false;
+        context_.host.CloseModal();
+    }
+    // 一个文件都没进去时不刷新：改动前导入失败也不发 query，刷了只是多一次往返。
+    if (batch_->ok_files > 0 && batch_->dictionary == dictionary_)
+        RefreshQuery(batch_->action);
+    batch_.reset();
 }
 
 void DictionaryPanel::Export(const std::string &dictionary)
@@ -1663,6 +1806,7 @@ void DictionaryPanel::OpenDialog(const Entry *row)
     {
         codeLabel = english                                           ? L"单词"
                     : dictionary_ == "quanpin" || kind_ == Kind::Seed ? L"全拼"
+                    : dictionary_ == "japanese"                       ? L"读音（罗马字或假名）"
                     : dictionary_ == "latin"                          ? L"读音（留空自动注音）"
                                                                       : L"五笔编码";
         wordLabel = english ? L"显示内容" : L"词条";
@@ -1675,7 +1819,7 @@ void DictionaryPanel::OpenDialog(const Entry *row)
     }
     else
     {
-        dialogWeight_->SetText(L"10");
+        dialogWeight_->SetText(dictionary_ == "japanese" ? L"10000" : L"10");
     }
     dialogCode_->SetOnSubmit([this]() { SaveDialog(); });
     dialogWord_->SetOnSubmit([this]() { SaveDialog(); });
@@ -1711,9 +1855,9 @@ void DictionaryPanel::SaveDialog()
     // 快捷短语保留首尾换行：模板类短语常以空行结尾（#826），Trim 会把它们吃掉。
     const std::wstring word = kind_ == Kind::Quick ? dialogWord_->GetText() : Trim(dialogWord_->GetText());
     const auto weight = ParseWeight(dialogWeight_->GetText());
-    if (kind_ == Kind::Quick && word.size() > 199)
+    if (kind_ == Kind::Quick && word.size() > FanyImeLongCommitText::kMaxQuickPhraseChars)
     {
-        context_.host.ShowToast(L"快捷短语不能超过 199 个 wchar 字符", false);
+        context_.host.ShowToast(L"快捷短语不能超过 4096 个字符", false);
         return;
     }
     // Number('abc') is NaN, which the page posts and the host contract rejects.
@@ -1753,7 +1897,7 @@ std::wstring DictionaryPanel::EmptyText() const
         return sourceId_.empty() ? L"还没有导入种子词库" : L"这个词库没有词条";
     if (!lastQuery_.empty())
         return kind_ == Kind::Quick ? L"没有找到快捷短语" : L"没有找到词条";
-    return kind_ == Kind::Quick ? L"还没有快捷短语，可用「新增短语」添加" : L"还没有添加过词条，可用「新增词条」添加";
+    return kind_ == Kind::Quick ? L"暂无快捷短语" : L"暂无词条";
 }
 
 void DictionaryPanel::RenderRows()
@@ -1787,6 +1931,42 @@ void DictionaryPanel::OnResponse(const Json &message)
         return;
     const Pending context = found->second;
     pending_.erase(found);
+    // 批次里的每个文件各发一个请求：这里不动列表、不弹单条 toast，只累加，
+    // 否则逐文件刷新会把用户刚翻到的页反复拉回第一页。
+    if (batch_ && requestId == batch_->requestId)
+    {
+        const bool ok = message.value("ok", false);
+        const int64_t inserted = message.value("inserted", int64_t{0});
+        const int64_t skipped = message.value("skipped", int64_t{0});
+        const int64_t failed = message.value("failed", int64_t{0});
+        batch_->imported += static_cast<size_t>(inserted);
+        batch_->skipped += static_cast<size_t>(skipped);
+        batch_->failed_entries += static_cast<size_t>(failed);
+        const std::wstring reason = message.contains("message") && message["message"].is_string()
+                                        ? Widen(message["message"].get<std::string>())
+                                        : (ok ? L"导入成功" : L"导入失败");
+        batch_->message = reason;
+        // 服务端的 ok 只表示「这次请求有结果」：词条级 failed > 0 的响应依然是 ok，
+        // 那是部分成功而不是整份文件失败——按文件失败算会把「已入库 3 条」报成失败，
+        // 也会让 ok_files 归零、整批结束后漏掉列表刷新。
+        if (ok)
+        {
+            ++batch_->ok_files;
+            if (batch_->action == "importForeign" && message.contains("sourceName") &&
+                message["sourceName"].is_string())
+                batch_->created.push_back(Widen(message["sourceName"].get<std::string>()));
+        }
+        else
+        {
+            ++batch_->failed_files;
+            // 原因最多留两条，再多也读不完；失败文件数在汇总里概括其余的。
+            if (batch_->problems.size() < 2 && batch_->next < batch_->files.size())
+                batch_->problems.push_back(batch_->files[batch_->next].filename().wstring() + L"：" + reason);
+        }
+        ++batch_->next;
+        AdvanceImport();
+        return;
+    }
     if (requestId == deletingRequestId_)
     {
         deletingRequestId_.clear();

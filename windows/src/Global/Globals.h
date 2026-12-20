@@ -130,7 +130,6 @@ extern thread_local BOOL PureShiftKeyUp;
 extern const GUID MetasequoiaIMEGuidCompartmentDoubleSingleByte;
 extern const GUID MetasequoiaIMEGuidCompartmentPunctuation;
 
-extern const WCHAR FullWidthCharTable[];
 extern const struct _PUNCTUATION PunctuationTable[23];
 extern const std::unordered_set<WCHAR> CommitWithHighlightedCandPunc;
 
@@ -140,6 +139,7 @@ extern const GUID MetasequoiaIMEGuidLangBarPunctuation;
 
 extern const GUID MetasequoiaIMEGuidDisplayAttributeInput;
 extern const GUID MetasequoiaIMEGuidDisplayAttributeConverted;
+extern const GUID MetasequoiaIMEGuidDisplayAttributeJapanesePending;
 
 extern const GUID MetasequoiaIMEGuidCandUIElement;
 

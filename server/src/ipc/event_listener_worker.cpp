@@ -22,6 +22,7 @@
 #include "utils/thread_priority.h"
 #include <utf8.h>
 #include "global/globals.h"
+#include "engine/contracts/long_commit_text.h"
 #include "engine/user_dictionary/user_dictionary_journal.h"
 #include "mixed/date_time_candidates.h"
 #include "window/caret_state_indicator_policy.h"
@@ -428,7 +429,13 @@ void WorkerThread()
                 HideCandidateWindowAndDropItems();
                 break;
             }
-            PrepareCandidateList(task.client_id, task.activation_epoch);
+            // A delayed show for the same Japanese spelling must preserve a page
+            // already selected by the keyboard. Rebuild for a changed spelling.
+            if (g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji &&
+                Global::candidate_ui.selection_started)
+                EnsureCandidatePageForComposition(task.client_id, task.activation_epoch);
+            else
+                PrepareCandidateList(task.client_id, task.activation_epoch);
             if (IsUiLessMode())
             {
                 // The TSF asked for the page that its first key could not
@@ -794,11 +801,14 @@ void WorkerThread()
             ProcessSelectionKey(0, task.client_id, task.activation_epoch, index_in_page,
                                 /*count_first_word=*/true,
                                 /*resolve_live_page=*/task.type == TaskType::UiCommitCandidateAt);
-            if (Global::MsgTypeToTsf == Global::DataFromServerMsgType::Normal)
+            if (Global::MsgTypeToTsf == Global::DataFromServerMsgType::Normal &&
+                !FanyImeLongCommitText::NeedsLongCommit(Global::candidate_ui.selected_text))
             {
                 // The worker packet is the complete edit-session-owned commit
                 // for a normal UI click. Do not also leave an unsolicited
-                // request-id-0 reply on the normal reverse pipe.
+                // request-id-0 reply on the normal reverse pipe. A text too
+                // long for one worker packet takes the branch below: the
+                // request-id-0 reply carries it as CommitLongText frames.
                 if (SendToTsfWorkerThreadClientViaNamedpipe(
                         task.client_id, task.activation_epoch,
                         Global::DataFromServerMsgTypeToTsfWorkerThread::CommitCandidate,
@@ -849,12 +859,14 @@ void WorkerThread()
             }
             if (item.source == CandidateSource::QuickPhrase || item.source == CandidateSource::Emoji ||
                 item.source == CandidateSource::Kaomoji || item.source == CandidateSource::Symbol ||
-                item.source == CandidateSource::Generated || item.latin_word)
+                (item.source == CandidateSource::Generated && item.scheme != SchemeType::JapaneseRomaji) ||
+                item.latin_word)
             {
                 break;
             }
-            // 日文候选没有拼音词库的行：置顶会按罗马音键写进拼音日志，升级回放时变成中文候选（#869）。
-            if (task.type == TaskType::UiPinCandidate && item.scheme == SchemeType::JapaneseRomaji)
+            // 注音候选来自只读的 msime-zhuyin.db（provider 是 kNoMutation），没有可写的用户层：置顶会按注音键写进
+            // 拼音主库和日志，删除、固定位置也无处生效。四个操作一律不做。
+            if (item.scheme == SchemeType::Zhuyin)
             {
                 break;
             }
@@ -889,8 +901,9 @@ void WorkerThread()
                         CommonUtils::get_ime_data_path() + "\\msime.db", user_dictionary::default_user_db_path(),
                         context_key, FanyImeIpc::FirstVariantsOnly(Global::candidate_ui.items), entry_key, item.word,
                         "pin", 1, 1, true, nullptr,
-                        item.scheme == SchemeType::Wubi ? ConfiguredWubiDictionaryKind()
-                                                        : user_dictionary::DictionaryKind::Pinyin);
+                        item.scheme == SchemeType::JapaneseRomaji ? user_dictionary::DictionaryKind::Japanese
+                        : item.scheme == SchemeType::Wubi         ? ConfiguredWubiDictionaryKind()
+                                                                  : user_dictionary::DictionaryKind::Pinyin);
             }
             else if (task.type == TaskType::UiDeleteCandidate)
             {
@@ -898,6 +911,10 @@ void WorkerThread()
                     (void)user_dictionary::delete_english_candidate(CommonUtils::get_ime_data_path() + "\\english.db",
                                                                     user_dictionary::default_user_db_path(), entry_key,
                                                                     item.word);
+                else if (item.scheme == SchemeType::JapaneseRomaji)
+                    (void)user_dictionary::record_delete(user_dictionary::default_user_db_path(),
+                                                         user_dictionary::DictionaryKind::Japanese, entry_key,
+                                                         item.word);
                 else if (utf8::distance(item.word.begin(), item.word.end()) == 1)
                 {
                     break;
@@ -992,12 +1009,8 @@ void WorkerThread()
 
         case TaskType::EnsureInputSessionMatchesConfig: {
             const SchemeType wanted = GetConfiguredActiveInputScheme();
-            const bool has_session = g_inputSession != nullptr;
-            const bool configured_scheme_matches = has_session && g_inputSession->current_scheme_type() == wanted;
-            const bool session_is_japanese =
-                has_session && g_inputSession->current_scheme_type() == SchemeType::JapaneseRomaji;
-            if (FanyImeIpc::InputSessionMatchesConfig(configured_scheme_matches, g_r_mode_triggered,
-                                                      session_is_japanese))
+            const auto persistent = PersistentInputSession();
+            if (persistent && persistent->current_scheme_type() == wanted)
             {
                 break;
             }
@@ -1013,13 +1026,19 @@ void WorkerThread()
         case TaskType::ApplyCandidatePageSize: {
             // 界面线程重读到配置变化后发来这个任务；字形也可能一起变了，那样就按新字形换写法。
             const int pageSize = GetConfiguredCandidatePageSize();
-            // 横排固定宽度量出的各页个数只对量的那套版式成立；宽度、字号、字体或皮肤变了就作废重量。
+            // 界面量出的各页个数（横排固定宽度，或一页高过窗口上限）只对量的那套版式成立；
+            // 排列方向、宽度、字号、字体或皮肤变了就作废重量。
             static std::string fit_layout_signature;
-            const std::string layout_signature = std::to_string(CandidateWindowFixedWidthActive()) + '|' +
-                                                 std::to_string(GetConfiguredCandidateWindowFixedWidthRatio()) + '|' +
-                                                 std::to_string(GetConfiguredCandidateFontSize()) + '|' +
-                                                 GetConfiguredCandidateEnglishFont() + '|' +
-                                                 GetConfiguredCandidateFont() + '|' + GetConfiguredCandidateSkin();
+            const std::string layout_signature =
+                std::to_string(CandidateWindowFixedWidthActive()) + '|' +
+                std::to_string(GetConfiguredCandidateWindowFixedWidthRatio()) + '|' +
+                GetConfiguredCandidateWindowLayout() + '|' + std::to_string(GetConfiguredCandidateWindowFixedHeight()) +
+                '|' + std::to_string(GetConfiguredCandidateWindowFixedHeightRatio()) + '|' +
+                std::to_string(GetConfiguredCandidateFontSize()) + '|' +
+                std::to_string(GetConfiguredCandidateWindowPreeditFontSize()) + '|' +
+                GetConfiguredCandidateEnglishFont() + '|' + GetConfiguredCandidateFont() + '|' +
+                GetConfiguredCandidateSkin() + '|' + GetConfiguredCandidateTranslationFont() + '|' +
+                std::to_string(GetConfiguredCandidateTranslationFontSize());
             const bool fit_layout_changed = fit_layout_signature != layout_signature;
             fit_layout_signature = layout_signature;
             const bool page_size_changed = Global::candidate_ui.page_size != pageSize ||
@@ -1070,8 +1089,8 @@ void WorkerThread()
         case TaskType::UiCandidatePageFitted: {
             // 只认屏幕上那一版候选页的当前页：之后又按了键、翻了页或换了一批候选，这份回报就过期了，
             // 新的那一版画出来时界面会再量一次。
-            if (!CandidateWindowFixedWidthActive() || IsUiLessMode() ||
-                task.fitted_generation != PublishedCandidatePageGeneration())
+            // 回报有两种来源：横排固定宽度一行放不下，或字号太大一页高过窗口上限（任何版式都可能）。
+            if (IsUiLessMode() || task.fitted_generation != PublishedCandidatePageGeneration())
                 break;
             auto &ui = Global::candidate_ui;
             if (!ui.note_page_fit(task.fitted_page_start, task.fitted_count))
@@ -1349,7 +1368,7 @@ void EnqueueAdjustCandidateRankingTask(bool english, bool wubi, const std::strin
                                        const std::string &entry_key, const std::string &word, uint64_t client_id,
                                        uint64_t activation_epoch, const std::string &canonical_pinyin,
                                        bool confirm_temporary_pinyin, bool allow_ranking_fallback,
-                                       const std::vector<WordItem> *ranking_candidates)
+                                       const std::vector<WordItem> *ranking_candidates, bool japanese)
 {
     static FanyImeIpc::SelectionRankingReplayGuard replay_guard;
     const std::string replay_key =
@@ -1362,9 +1381,10 @@ void EnqueueAdjustCandidateRankingTask(bool english, bool wubi, const std::strin
     const auto &frequency = GetConfiguredFrequencyAdjustment();
     // 五笔有自己的调频方式（默认关闭）：盲打靠固定码序，选一次就挪位置会打乱记忆。码表版本在调用线程上取，
     // 写线程里不再读配置。
-    const std::string mode = wubi ? frequency.wubi_mode : frequency.mode;
-    const user_dictionary::DictionaryKind kind =
-        wubi ? ConfiguredWubiDictionaryKind() : user_dictionary::DictionaryKind::Pinyin;
+    const std::string mode = japanese ? frequency.japanese_mode : wubi ? frequency.wubi_mode : frequency.mode;
+    const user_dictionary::DictionaryKind kind = japanese ? user_dictionary::DictionaryKind::Japanese
+                                                 : wubi   ? ConfiguredWubiDictionaryKind()
+                                                          : user_dictionary::DictionaryKind::Pinyin;
     DictionaryWriter().Post([english, kind, context_key,
                              candidates = FanyImeIpc::FirstVariantsOnly(
                                  ranking_candidates ? *ranking_candidates : Global::candidate_ui.items),
@@ -1447,7 +1467,7 @@ void EnqueueLearnQuickPhraseOrderTask(const std::string &code, const std::string
 
 // 英文槽位同样每次现查，写完不用清缓存。selected_index 为空表示选中的就是占槽位的英文。
 void EnqueueLearnEnglishSlotTask(const std::string &code, int english_index, std::optional<int> selected_index,
-                                 uint64_t client_id, uint64_t activation_epoch)
+                                 int max_slot, uint64_t client_id, uint64_t activation_epoch)
 {
     static FanyImeIpc::SelectionRankingReplayGuard replay_guard;
     const std::string replay_key = "s\x1f" + code + '\x1f' + std::to_string(english_index) + '\x1f' +
@@ -1455,7 +1475,6 @@ void EnqueueLearnEnglishSlotTask(const std::string &code, int english_index, std
     if (code.empty() || !replay_guard.should_apply(replay_key, client_id, activation_epoch, GetTickCount64()))
         return;
     const auto &frequency = GetConfiguredFrequencyAdjustment();
-    const int max_slot = EnglishSlotMaximum();
     DictionaryWriter().Post([code, english_index, selected_index, max_slot, mode = frequency.mode,
                              linear_step = frequency.linear_step, trigger_count = frequency.trigger_count] {
         if (selected_index)

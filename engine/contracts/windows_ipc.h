@@ -190,8 +190,20 @@ constexpr std::uint32_t DirectHelpcodeEndTriggerRewrite = 0x00800000u;
 // only sets it after the Server turned the feature on and CompositionRestore was negotiated; the Server strips it
 // before any key-modifier policy runs.
 constexpr std::uint32_t PagingHelpcodeRewrite = 0x00400000u;
-// MoveCandidateWnd only. The first usable text extent replaces a provisional position.
+// MoveCandidateWnd only. This bit is JapaneseMarkRequest on KeyEvent, never on a move.
 constexpr std::uint32_t CandidateAnchorCorrection = 0x00200000u;
+// KeyEvent only: a second/third candidate key (FanyImeCandidateSelectKeys) the DLL classified as a number selection --
+// ';' or '\'' with the keycode and character as typed, or a bare left/right Shift or Ctrl release sent as VK_LSHIFT /
+// VK_RSHIFT / VK_LCONTROL / VK_RCONTROL. The Server rewrites it to the digit FanyImeCandidateSelectKeys::DigitForKey
+// names, with no character and no modifiers, before any other policy looks at the key, and answers like that digit.
+// The DLL only sets it after the Server sent CandidateSelectKeysChanged; the Server decides by the flag, not by its
+// configuration, so a setting changed while the key is queued cannot split the two sides.
+constexpr std::uint32_t CandidateSlotSelect = 0x00040000u;
+
+// The client will consume an exact text reply even with an empty romaji body.
+constexpr std::uint32_t JapaneseUnitEditKey = 0x00080000u;
+constexpr std::uint32_t JapaneseKanaKey = 0x00100000u;
+constexpr std::uint32_t JapaneseMarkRequest = 0x00200000u;
 
 constexpr std::uint32_t EncodeImeSwitchCapsLockSnapshot(bool enabled)
 {
@@ -381,9 +393,20 @@ constexpr std::uint32_t CompositionRestored = 14;
 // candidate_string = destination ("0" Chinese, "1" Japanese, "2" English) + \t + exact commit text.
 // Only clients negotiating FanyImeProtocol::TrilingualCycle may receive this reply.
 constexpr std::uint32_t TrilingualCycle = 15;
+// One frame of a commit text longer than candidate_string (long quick phrases).
+// candidate_string carries a FanyImeLongCommitText frame; the frames of one text
+// arrive back to back with the request id of the reply they make up. Only
+// clients negotiating FanyImeProtocol::LongCommitText may receive this reply.
+constexpr std::uint32_t CommitLongText = 16;
+// A Normal candidate reply whose candidate_string is user-authored verbatim
+// text (a quick phrase): commit it without character-width conversion. The
+// receiver still appends punctuation exactly where it would for Normal. Only
+// clients that negotiated FanyImeProtocol::VerbatimCandidate may receive this
+// reply.
+constexpr std::uint32_t NormalVerbatim = 17;
 // Highest opcode a live Server may send. Local-only sentinels are larger and
 // must never be accepted as a Server frame.
-constexpr std::uint32_t MaxKnown = TrilingualCycle;
+constexpr std::uint32_t MaxKnown = NormalVerbatim;
 // Local-only result. It is never sent over the pipe and must never be
 // interpreted as candidate text to commit.
 constexpr std::uint32_t TransportUnavailable = static_cast<std::uint32_t>(-1);
@@ -533,7 +556,45 @@ constexpr std::uint32_t InsertVoiceText = CancelComposition + 1;
 // block, with FanyImePipeFlags::PagingHelpcodeRewrite and rebuilds its buffer from the CompositionRestored reply.
 // Older DLLs ignore the opcode and keep treating the letter as pinyin.
 constexpr std::uint32_t PagingHelpcodeKeysChanged = 44;
-constexpr std::uint32_t MaxKnown = PagingHelpcodeKeysChanged;
+// 45 was UiLanguageChanged, removed together with the UI language setting. Do not reuse it: a DLL built in
+// between still treats 45 as a language change.
+// Whether the active Chinese input scheme is Zhuyin (Dachen standard layout). Payload "0"/"1".
+// While "1", TSF sync and deferred classifiers apply FanyImeZhuyin::ClassifyKey rules (IDLE_SYMBOLS,
+// DACHEN_SYMBOLS, LIST_OPEN_SYMBOLS, Space as tone 1 / list open without clearing shadow composition,
+// Enter waiting for converted Traditional Chinese, and Taiwan SHIFT_PUNCTUATION).
+constexpr std::uint32_t ZhuyinSchemeChanged = 46;
+// Session-reset notification for the Zhuyin candidate selection list open state. Payload "0"/"1".
+// Per-key open/closed transitions travel synchronously inside key replies (FanyImeZhuyin::EncodePreeditListOpen);
+// this worker opcode is used on connect/scheme-switch resets so TSF never keeps a stale "1".
+constexpr std::uint32_t ZhuyinCandidateListOpenChanged = 47;
+// Whether Shift+T date-time mode is on for the active scheme: utility.date_time_mode is on and the scheme is quanpin,
+// shuangpin or wubi. Payload "0" / "1". With "1" TSF takes a '/' or ':' right after the leading T as input, and an
+// empty middle group such as T14: or T2024/, as input (FanyImeDateTimeInput::AcceptsAt with the flag set). With "0"
+// those keys stay punctuation and empty middle groups are refused. Older DLLs drop frames above their MaxKnown, so
+// they never learn the flag and keep the old rules: a leading '/' or ':' and an empty middle group stay punctuation.
+// A new Server with the mode on takes both, so until the host restarts after an upgrade the two sides can split the
+// input on those keys, the same as with VModeChanged.
+constexpr std::uint32_t DateTimeModeChanged = 48;
+// Whether unselected spelling is removed when the composition ends because the user left it (another application
+// became foreground, the selection moved out of the composition, the host ended it, or the TIP was deactivated).
+// Payload "0" keeps the spelling in the document, "1" removes it. Voice previews are always removed regardless.
+// Older DLLs drop frames above their MaxKnown and keep the spelling.
+constexpr std::uint32_t DiscardSpellingOnBlurChanged = 49;
+// Whether input.chinese_ascii_spacing is on. Payload "0"/"1". With "1" TSF adds one ASCII space where committed text
+// meets the document text on either side and a Han character touches an ASCII letter or digit (rules in
+// chinese_ascii_spacing.h). TSF reads both neighbours from the document and falls back to the last character it wrote
+// only where the host exposes no text. Spacing inside one candidate stays on the Server. Older DLLs ignore the opcode
+// and commit text unchanged.
+constexpr std::uint32_t ChineseAsciiSpacingChanged = 50;
+// Which keys select the second and third candidate (input.second_third_semicolon_quote / _shift / _ctrl, any
+// combination). Payload one character, see FanyImeCandidateSelectKeys::PayloadFor: bit 1 ';', bit 2 '\'', bit 4
+// left/right Shift, bit 8 left/right Ctrl, OR'd together; "0" when all are off or the active scheme is Japanese or
+// Zhuyin. While a candidate page is up the DLL classifies
+// such a key as a number selection (after every encoding use of ';' / '\''), sends it with
+// FanyImePipeFlags::CandidateSlotSelect and applies the reply like a digit's. Older DLLs ignore the opcode and keep the
+// keys as punctuation, separator and language toggle.
+constexpr std::uint32_t CandidateSelectKeysChanged = 51;
+constexpr std::uint32_t MaxKnown = CandidateSelectKeysChanged;
 // Source compatibility for the Server's historical spellings.
 constexpr std::uint32_t SwitchToEn = SwitchToEnglish;
 constexpr std::uint32_t SwitchToCn = SwitchToChinese;

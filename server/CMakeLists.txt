@@ -134,6 +134,8 @@ find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(CURL CONFIG REQUIRED)
 find_package(ZLIB REQUIRED)
+# 本地语音模型包是 *.tar.bz2：自己解 bzip2（系统 tar.exe 要靠外部 bzip2.exe，机器上没有就解不开）。
+find_package(BZip2 REQUIRED)
 # 设置程序导入 fcitx5 / LibIME 的二进制词库（*.dict 第 2 版用 zstd 压缩）。
 find_package(zstd CONFIG REQUIRED)
 set(MSIME_ZSTD_TARGET "$<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>")
@@ -300,6 +302,8 @@ set(SRC_FILES
     "./src/english/windows_spell_checker.h"
     "./src/global/globals.h"
     "./src/ipc/candidate_translation_policy.h"
+    "./src/ipc/date_time_input_key.cpp"
+    "./src/ipc/date_time_input_key.h"
     "./src/ipc/event_listener.cpp"
     "./src/ipc/event_listener.h"
     "./src/ipc/event_listener_async_candidates.cpp"
@@ -344,6 +348,7 @@ set(SRC_FILES
     "./src/skin/candidate_skin_catalog.cpp"
     "./src/skin/candidate_skin_catalog.h"
     "./src/session/engine_input_session.cpp"
+    "./src/session/model_path_cache.cpp"
     "./src/session/engine_input_session.h"
     "./src/session/input_cadence.cpp"
     "./src/session/input_cadence.h"
@@ -388,6 +393,7 @@ set(SRC_FILES
     "./src/utils/window_utils.h"
     "./src/window/candidate_presenter.cpp"
     "./src/window/candidate_presenter.h"
+    "./src/window/candidate_layout_limits.h"
     "./src/window/caret_fallback.cpp"
     "./src/window/caret_fallback.h"
     "./src/window/candidate_skin_layers.cpp"
@@ -404,12 +410,15 @@ set(SRC_FILES
     "./src/window/tray_menu_presenter.h"
     "./src/window/floating_toolbar_presenter.cpp"
     "./src/window/floating_toolbar_presenter.h"
+    "./src/window/floating_toolbar_icon_button.h"
     "./src/window/floating_toolbar_image_layout.cpp"
     "./src/window/floating_toolbar_image_layout.h"
     "./src/window/floating_toolbar_skin.cpp"
     "./src/window/floating_toolbar_skin.h"
     "./src/window/caret_state_indicator.cpp"
     "./src/window/caret_state_indicator.h"
+    "./src/window/host_pointer_dispatch.cpp"
+    "./src/window/host_pointer_dispatch.h"
     "./src/window/ime_windows.cpp"
     "./src/window/ime_windows.h"
     "./src/window/ime_windows_candidate.cpp"
@@ -612,6 +621,10 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/model_download.h"
     "./src/settings/local_asr_download.cpp"
     "./src/settings/local_asr_download.h"
+    "./src/settings/bz2_tar.cpp"
+    "./src/settings/bz2_tar.h"
+    "./src/settings/archive_path.cpp"
+    "./src/settings/archive_path.h"
     "./src/voice-input/local_asr_catalog.h"
     "./src/settings/zip_archive.cpp"
     "./src/settings/zip_archive.h"
@@ -642,6 +655,7 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/settings/native/native_settings_bindings.cpp"
     "./src/settings/native/native_settings_controls.cpp"
     "./src/settings/native/native_settings_controls.h"
+    "./src/settings/native/native_settings_icons.h"
     "./src/settings/native/native_settings_model.cpp"
     "./src/settings/native/native_settings_model.h"
     "./src/settings/native/native_settings_pages.h"
@@ -766,6 +780,11 @@ add_executable(${SETTINGS_EXECUTABLE_NAME} WIN32
     "./src/utils/ime_paths.cpp"
     "./src/utils/network_proxy.cpp"
     "./src/utils/network_proxy.h"
+    # 设置窗口的繁体显示：绘制时用 OpenCC 把界面文字转成台湾字形。
+    "./src/conversion/chinese_converter.cpp"
+    "./src/conversion/chinese_converter.h"
+    "./src/settings/native/native_settings_traditional.cpp"
+    "./src/settings/native/native_settings_traditional.h"
     "./src/resource/resource.rc"
 )
 target_include_directories(${SETTINGS_EXECUTABLE_NAME}
@@ -774,6 +793,7 @@ target_include_directories(${SETTINGS_EXECUTABLE_NAME}
 )
 target_link_libraries(${SETTINGS_EXECUTABLE_NAME} PRIVATE
     msimeui
+    OpenCC::OpenCC
     MetasequoiaIme::Engine
     fmt::fmt
     Boost::locale
@@ -784,6 +804,7 @@ target_link_libraries(${SETTINGS_EXECUTABLE_NAME} PRIVATE
     cpp-pinyin::cpp-pinyin
     CURL::libcurl
     ZLIB::ZLIB
+    BZip2::BZip2
     ${MSIME_ZSTD_TARGET}
     bcrypt
     wintrust

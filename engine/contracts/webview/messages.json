@@ -535,6 +535,7 @@
               "wubi",
               "wubi98",
               "wubixsj",
+              "japanese",
               "english",
               "quick",
               "latin",
@@ -1065,7 +1066,8 @@
         "enum": [
           "quanpin",
           "shuangpin",
-          "wubi"
+          "wubi",
+          "zhuyin"
         ]
       }
     },

@@ -46,6 +46,26 @@ constexpr std::uint32_t FocusFieldAttestation = 1u << 10;
 constexpr std::uint32_t VoiceInsertReceipt = 1u << 11;
 // Optional one-shot MoveCandidateWnd correction after a provisional first placement.
 constexpr std::uint32_t CandidateAnchorCorrection = 1u << 12;
+constexpr std::uint32_t JapaneseCandidateKeys = 1u << 13;
+constexpr std::uint32_t JapaneseScriptKeys = 1u << 14;
+constexpr std::uint32_t JapaneseModeShortcut = 1u << 15;
+constexpr std::uint32_t ReverseTemporaryInput = 1u << 16;
+constexpr std::uint32_t JapaneseStandaloneMarks = 1u << 17;
+constexpr std::uint32_t JapaneseKanaLayout = 1u << 18;
+constexpr std::uint32_t JapaneseUnitEditing = 1u << 19;
+// Optional: the client assembles CommitLongText reply frames
+// (long_commit_text.h). Without it a commit text longer than one reply is
+// answered with OutofRange, because an older DLL treats an unknown reply type
+// as a transport fault.
+constexpr std::uint32_t LongCommitText = 1u << 20;
+// Optional: the client understands FanyImeReplyType::NormalVerbatim and keeps
+// user-authored candidate text (quick phrases) out of character-width
+// conversion. Without it the Server keeps sending Normal.
+constexpr std::uint32_t VerbatimCandidate = 1u << 21;
+constexpr bool IsJapaneseModeShortcut(std::uint32_t key, std::uint32_t modifiers)
+{
+    return key == 'R' && (modifiers & 7u) == 3u;
+}
 constexpr std::uint32_t Capabilities = RequestIds | FocusEpochs | FramedVoice;
 constexpr std::uint32_t RequiredCapabilities = RequestIds | FocusEpochs;
 

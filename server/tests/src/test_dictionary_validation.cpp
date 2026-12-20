@@ -106,6 +106,27 @@ TEST_CASE(QuickPhraseValidationMatchesNamedPipeWcharCapacity)
     REQUIRE(!SettingsDictionary::Validation::QuickPhraseFitsNamedPipe(std::string(198, 'a') + emoji));
 }
 
+TEST_CASE(QuickPhraseLimitCountsUtf16UnitsUpTo4096)
+{
+    using SettingsDictionary::Validation::QuickPhraseWithinLimit;
+    REQUIRE(QuickPhraseWithinLimit(std::string(200, 'a')));
+    REQUIRE(QuickPhraseWithinLimit(std::string(4096, 'a')));
+    REQUIRE(!QuickPhraseWithinLimit(std::string(4097, 'a')));
+
+    // 换行和代理对都按 UTF-16 码元计：emoji 占两个，换行占一个。
+    const std::string emoji = "\xF0\x9F\x98\x80";
+    REQUIRE(QuickPhraseWithinLimit(std::string(4094, 'a') + emoji));
+    REQUIRE(!QuickPhraseWithinLimit(std::string(4095, 'a') + emoji));
+    REQUIRE(QuickPhraseWithinLimit(std::string(4094, 'a') + "\n\n"));
+    REQUIRE(!QuickPhraseWithinLimit(std::string(4095, 'a') + "\n\n"));
+    // 汉字在 UTF-8 里占三个字节，但只算一个码元。
+    std::string han;
+    for (int i = 0; i < 4096; ++i)
+        han += "\xE4\xBD\xA0";
+    REQUIRE(QuickPhraseWithinLimit(han));
+    REQUIRE(!QuickPhraseWithinLimit(han + "a"));
+}
+
 TEST_CASE(QuickPhraseNormalizesEveryNewlineFlavorToLf)
 {
     using SettingsDictionary::Validation::NormalizeQuickPhraseText;
@@ -1063,6 +1084,24 @@ TEST_CASE(BatchDeleteFailsWhenNoEntryCouldBeRemoved)
     // 消息带的是第一条失败原因，不是「已删除 0 条」这种看不出问题所在的说法。
     REQUIRE_EQ(Message(response).rfind("删除失败：", 0), size_t{0});
     REQUIRE_EQ(data.rows().as_array().size(), size_t{2});
+}
+
+// 快捷短语导入和其他词库一样要带 inserted/skipped/failed：设置页批量导入按这三个数汇总整批，
+// 缺了就会把真的导进去的短语报成「共导入 0 条」，坏行也不算失败。
+TEST_CASE(QuickPhraseImportReportsEntryCounts)
+{
+    ScopedQuickPhraseDataDir data;
+    const auto response = SettingsDictionary::HandleRequest(
+        {{"dictionary", "quick"}, {"action", "import"}, {"content", "xyz\t新短语甲\nuvw\t新短语乙\tbad\n"}});
+
+    REQUIRE(response.at("ok").as_bool());
+    REQUIRE_EQ(response.at("inserted").as_int64(), 1);
+    REQUIRE_EQ(response.at("skipped").as_int64(), 0);
+    REQUIRE_EQ(response.at("failed").as_int64(), 1);
+
+    const auto empty =
+        SettingsDictionary::HandleRequest({{"dictionary", "quick"}, {"action", "import"}, {"content", "\n\n"}});
+    REQUIRE(!empty.at("ok").as_bool());
 }
 
 // 英文词库按「单词 + 显示内容」定位，批量删除的每一条都得带 display，否则后端一律拒绝。

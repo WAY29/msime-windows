@@ -12,7 +12,9 @@
 #include <cstring>
 #include <ctime>
 #include <fmt/format.h>
+#include <functional>
 #include <iterator>
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +23,8 @@
 namespace
 {
 constexpr size_t kSparsePinyinFallbackThreshold = 8;
+constexpr std::int64_t kZeroInitialLeadWeightRatio = 100;
+constexpr int kInitialWindowSlack = 64;
 constexpr size_t kSyllableGraphPathLimit = 32;
 constexpr size_t kMaxSyllablesForMultipleSegmentations = 4;
 constexpr int kAlternativeSegmentationCandidateLimit = 128;
@@ -400,7 +404,7 @@ bool reads_full_key(const WordItem &item, const std::string &key)
 // 只尝试一个可能被合并的声母，避免长串简拼在每一键枚举所有组合。
 // sh 既可以是一个声母，也可以是 s'h。句中的 qun 还可能是 qu'n。
 quanpin::Segments split_mixed_initial(const quanpin::Segments &segments, const quanpin::WordLatticeLookup &lookup,
-                                      quanpin::WordLatticeOptions &options, quanpin::LatticePrefixCache &cache)
+                                      quanpin::WordLatticeOptions &options, quanpin::WordLatticeDecodeCache &cache)
 {
     const auto &intact = quanpin::intact_pinyin_set();
     for (size_t i = 0; i < segments.size(); ++i)
@@ -421,7 +425,7 @@ quanpin::Segments split_mixed_initial(const quanpin::Segments &segments, const q
         cut[i] = s.substr(0, at);
         cut.insert(cut.begin() + static_cast<std::ptrdiff_t>(i + 1), s.substr(at));
         auto alternative = options;
-        alternative.prefix_cache = &cache;
+        alternative.decode_cache = &cache;
         alternative.beam = 6;
         alternative.span_limit = 32;
         alternative.nbest = 4;
@@ -517,6 +521,131 @@ std::string escape_sql_text(std::string text)
         pos += 2;
     }
     return text;
+}
+
+// 按键路径上每次单打 a/e/o 都会走到，语句缓存在词典的 statement_cache_ 里，不每次重新 prepare。
+std::vector<quanpin::KeyedQueryItem> query_exact_key_rows(sqlite3 *db,
+                                                          std::unordered_map<std::string, sqlite3_stmt *> &cache,
+                                                          const std::string &code)
+{
+    std::vector<quanpin::KeyedQueryItem> rows;
+    const std::string sql =
+        "SELECT \"key\", \"value\", \"weight\" FROM \"tbl_1_" + code + "\" WHERE \"key\" = ?1 ORDER BY \"weight\" DESC";
+    sqlite3_stmt *stmt = nullptr;
+    if (const auto found = cache.find(sql); found != cache.end())
+    {
+        stmt = found->second;
+        sqlite3_reset(stmt);
+        sqlite3_clear_bindings(stmt);
+    }
+    else
+    {
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+        {
+            sqlite3_finalize(stmt);
+            return rows;
+        }
+        cache.emplace(sql, stmt);
+    }
+    sqlite3_bind_text(stmt, 1, code.c_str(), -1, SQLITE_TRANSIENT);
+    while (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        const auto *key = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
+        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
+        rows.push_back(quanpin::KeyedQueryItem{key == nullptr ? "" : key, value == nullptr ? "" : value,
+                                               sqlite3_column_int64(stmt, 2)});
+    }
+    sqlite3_reset(stmt);
+    return rows;
+}
+
+std::vector<quanpin::KeyedQueryItem> with_exact_key_rows(sqlite3 *db,
+                                                         std::unordered_map<std::string, sqlite3_stmt *> &cache,
+                                                         const std::string &code,
+                                                         std::vector<quanpin::KeyedQueryItem> rows)
+{
+    std::unordered_set<std::string> seen;
+    for (const auto &row : rows)
+    {
+        seen.insert(row.key + '\0' + row.value);
+    }
+    for (auto &row : query_exact_key_rows(db, cache, code))
+    {
+        if (seen.insert(row.key + '\0' + row.value).second)
+        {
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
+}
+
+// 单字母候选的次序：按权重排；字母本身是完整音节（a/e/o）时，读音恰好是这个字母、权重不低于最高权重
+// 1/kZeroInitialLeadWeightRatio 的字排到前面。只越过出厂权重的行：用户调过频（日志里有 upsert）的行
+// 按权重与它们竞争，否则调频把别的字提到「啊」之上，这里又把「啊」挪回去，用户的选择永远不生效。
+// user_entries 只在确有行会被越过时才查日志，返回 key + '\0' + value 的集合。
+std::vector<quanpin::KeyedQueryItem> order_initial_rows(
+    const std::string &code, std::vector<quanpin::KeyedQueryItem> rows,
+    const std::function<const std::unordered_set<std::string> &()> &user_entries)
+{
+    std::stable_sort(rows.begin(), rows.end(),
+                     [](const quanpin::KeyedQueryItem &lhs, const quanpin::KeyedQueryItem &rhs) {
+                         if (lhs.weight != rhs.weight)
+                         {
+                             return lhs.weight > rhs.weight;
+                         }
+                         if (lhs.key != rhs.key)
+                         {
+                             return lhs.key < rhs.key;
+                         }
+                         return lhs.value < rhs.value;
+                     });
+    if (quanpin::intact_pinyin_set().count(code) == 0)
+    {
+        return rows;
+    }
+    std::int64_t top_weight = 0;
+    for (const auto &row : rows)
+    {
+        top_weight = std::max(top_weight, row.weight);
+    }
+    const auto leads = [&](const quanpin::KeyedQueryItem &row) {
+        return row.key == code && row.weight * kZeroInitialLeadWeightRatio >= top_weight;
+    };
+    // rows 已按权重降序：最后一个领先行之前的非领先行才会被越过。
+    const auto last_lead = std::find_if(rows.rbegin(), rows.rend(), leads);
+    if (last_lead == rows.rend())
+    {
+        return rows;
+    }
+    const auto lead_end = last_lead.base();
+    if (std::all_of(rows.begin(), lead_end, leads))
+    {
+        return rows;
+    }
+    const auto &entries = user_entries();
+    std::stable_partition(rows.begin(), lead_end, [&](const quanpin::KeyedQueryItem &row) {
+        return leads(row) || entries.count(row.key + '\0' + row.value) != 0;
+    });
+    return rows;
+}
+
+std::vector<WordItem> take_distinct_initial_words(const std::vector<quanpin::KeyedQueryItem> &ordered, int limit)
+{
+    std::unordered_set<std::string> seen_values;
+    std::vector<WordItem> result;
+    for (const auto &item : ordered)
+    {
+        if (static_cast<int>(result.size()) >= limit)
+        {
+            break;
+        }
+        if (!seen_values.insert(item.value).second)
+        {
+            continue;
+        }
+        result.emplace_back(item.key, item.value, item.weight, CandidateSource::Database, item.key);
+    }
+    return result;
 }
 
 } // namespace
@@ -1196,23 +1325,22 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
         // query() 是自然对数域，乘 kLnToLog10 换到词格的 log10 域；六参数来自配置。
         if (has_collocation)
         {
-            lattice_options.collocation_scorer = [db = collocation_db_,
-                                                  config = sentence_association_.collocation_grammar](
-                                                     std::string_view tail, std::string_view word, bool is_rear) {
-                return db->query(std::string(tail), std::string(word), is_rear, config) * quanpin::kLnToLog10;
-            };
+            // 跨按键记忆：下一键的词格与这一键几乎重合，见 collocation_scoring.h。
+            lattice_options.collocation_scorer =
+                [db = collocation_db_, config = sentence_association_.collocation_grammar,
+                 memo = &collocation_memo_](std::string_view tail, std::string_view word, bool is_rear) {
+                    return memo->get(tail, word, is_rear, [&](std::string_view t, std::string_view w, bool rear) {
+                        return db->query(t, w, rear, config) * quanpin::kLnToLog10;
+                    });
+                };
             lattice_options.collocation_weight = sentence_association_.collocation_weight;
         }
-        if (lattice_options.allow_jianpin_segments)
+        if (lattice_options.allow_jianpin_segments && has_collocation && language_model_ && language_model_->valid())
         {
-            lattice_options.prefix_cache = &jianpin_prefix_;
-            if (has_collocation && language_model_ && language_model_->valid())
-            {
-                // 简拼的同码词更多。把预算从重复的前文路径移给词段，降低字级搭配对读音的干扰。
-                lattice_options.beam = 24;
-                lattice_options.span_limit = 40;
-                lattice_options.collocation_weight *= 0.3;
-            }
+            // 简拼的同码词更多。把预算从重复的前文路径移给词段，降低字级搭配对读音的干扰。
+            lattice_options.beam = 24;
+            lattice_options.span_limit = 40;
+            lattice_options.collocation_weight *= 0.3;
         }
         if (sentence_association_.character_model && !latin_segments && language_model_ && language_model_->valid())
         {
@@ -1230,6 +1358,8 @@ std::vector<WordItem> QuanpinDictionary::query_series(const std::string &raw_inp
                 lattice_options.character_weight = 0.65;
             }
         }
+        // 每键只重算末尾几个音节，见 WordLatticeDecodeCache。
+        lattice_options.decode_cache = &lattice_decode_cache_;
         if (sentence_association_.word_lattice || !neural_rerankers.empty() || lattice_options.include_collocation_best)
         {
             const auto lookup = lattice_lookup(lattice_options.span_limit, !lattice_options.allow_jianpin_segments,
@@ -1427,19 +1557,44 @@ std::vector<WordItem> QuanpinDictionary::query_database(const quanpin::Segments 
 
 std::vector<WordItem> QuanpinDictionary::query_initial(const std::string &code, int limit)
 {
-    if (db_ == nullptr || code.size() != 1)
+    if (db_ == nullptr || code.size() != 1 || limit <= 0)
     {
         return {};
     }
-
-    const auto rows = quanpin::query_initial(db_, code, limit);
-    std::vector<WordItem> result;
-    result.reserve(rows.size());
-    for (const auto &item : rows)
+    std::optional<std::unordered_set<std::string>> user_entries;
+    const auto load_user_entries = [&]() -> const std::unordered_set<std::string> & {
+        if (!user_entries)
+        {
+            user_entries = user_dictionary::user_upsert_entries_with_key_prefix(
+                metasequoia::path_to_utf8(paths_.user(metasequoia::assets::user_journal)),
+                user_dictionary::DictionaryKind::Pinyin, code);
+        }
+        return *user_entries;
+    };
+    const bool zero_initial = quanpin::intact_pinyin_set().count(code) != 0;
+    // 先取前 limit + slack 行；窗口取满而去重后凑不满 limit 个字、或第 limit 个字的权重与窗口
+    // 最低权重持平（并列的行可能还在窗口外）时，窗口放大四倍再取，而不是一下子退回全表排序。
+    int window = limit <= INT_MAX - kInitialWindowSlack ? limit + kInitialWindowSlack : INT_MAX;
+    for (;;)
     {
-        result.emplace_back(item.key, item.value, item.weight, CandidateSource::Database, item.key);
+        auto rows = quanpin::query_initial(db_, code, window);
+        const bool complete = window == INT_MAX || static_cast<int>(rows.size()) < window;
+        if (complete)
+        {
+            return take_distinct_initial_words(order_initial_rows(code, std::move(rows), load_user_entries), limit);
+        }
+        const std::int64_t window_floor = rows.back().weight;
+        if (zero_initial)
+        {
+            rows = with_exact_key_rows(db_, statement_cache_, code, std::move(rows));
+        }
+        auto result = take_distinct_initial_words(order_initial_rows(code, std::move(rows), load_user_entries), limit);
+        if (static_cast<int>(result.size()) == limit && result.back().weight > window_floor)
+        {
+            return result;
+        }
+        window = window <= INT_MAX / 4 ? window * 4 : INT_MAX;
     }
-    return result;
 }
 
 std::vector<WordItem> QuanpinDictionary::merge_alternative_segmentations(
@@ -2659,8 +2814,8 @@ std::string QuanpinDictionary::search_sentence_from_ime_engine(const std::string
 
 void QuanpinDictionary::reset_state()
 {
-    jianpin_prefix_ = {};
-    split_prefix_ = {};
+    lattice_decode_cache_.clear();
+    split_prefix_.clear();
     pinyin_sequence_.clear();
     pinyin_segmentation_.clear();
     fault_preedit_with_cases_.clear();
@@ -2676,9 +2831,11 @@ void QuanpinDictionary::reset_cache()
     prefix_miss_cache_.clear();
     lattice_best_path_cache_.clear();
     lattice_span_cache_.clear();
-    jianpin_prefix_ = {};
-    split_prefix_ = {};
+    split_prefix_.clear();
     prefix_completion_cache_.clear();
+    // 搭配分本身不随词库变，但与直接辅助码解析器的记忆同一节奏清，常驻内存不跨输入无限攒。
+    collocation_memo_.clear();
+    lattice_decode_cache_.clear();
     latin_words_stale_ = true;
 }
 
@@ -2752,14 +2909,19 @@ void QuanpinDictionary::set_sentence_association(const SentenceAssociationOption
     // 打字闸门每段输入只翻效果档的模型路径：那种改动只影响 series_cache_，
     // 别把逐前缀词库和词格缓存一起清掉。
     const bool series_only = sentence_association_.differs_only_in_effect_tier_model(options);
+    const bool grammar_changed = !(sentence_association_.collocation_grammar == options.collocation_grammar);
     sentence_association_ = options;
     // 模型路径随开关一起变更时才重新解析：进程内按路径共享（shared_gram_db），
     // 重复解析只是查一次表，路径无效时拿到 valid()==false 的实例，词格静默降级。
     // 路径是宿主下发的 UTF-8，必须显式按 UTF-8 转，隐式转换走 ANSI 代码页。
-    collocation_db_ =
+    auto collocation_db =
         sentence_association_.collocation_model.empty()
             ? nullptr
             : gram::shared_gram_db(metasequoia::path_from_utf8(sentence_association_.collocation_model.c_str()));
+    // 记下的搭配分是按模型和打分参数算的，两者任一变了就作废。
+    if (collocation_db != collocation_db_ || grammar_changed)
+        collocation_memo_.clear();
+    collocation_db_ = std::move(collocation_db);
     // 高精度档模型的路径同样随选项下发（模型按需下载，不在资源目录）。重建句柄只是丢掉
     // 已解析的指针，模型本身由 shared_sentence_model 按路径持有，重排线程手里的指针不失效。
     neural_desktop_model_ = neural::LazySentenceModel(sentence_association_.neural_desktop_model);
@@ -3100,10 +3262,13 @@ std::vector<WordItem> QuanpinDictionary::fuzzy_candidates(const std::string &seg
     for (std::size_t count = segments.size(); count > 0 && budget > 1; --count)
     {
         const quanpin::Segments prefix(segments.begin(), segments.begin() + count);
-        const auto paths = quanpin::fuzzy_segmentations(prefix, options, std::min<std::size_t>(64, budget));
+        auto paths = quanpin::fuzzy_segmentations(prefix, options, std::min<std::size_t>(64, budget));
         if (paths.empty())
             continue;
         budget -= paths.size();
+        for (auto &path : paths)
+            for (auto &syllable : path)
+                syllable = quanpin::canonical_umlaut_spelling(std::move(syllable));
         const auto rows = quanpin::query_exact_segmentations_keyed_flat(paths, db_, statement_cache_, 128);
         for (const auto &row : rows)
         {
@@ -3143,7 +3308,19 @@ std::vector<WordItem> QuanpinDictionary::query(const std::string &raw_input, con
             }
             return letters;
         };
-        result = quanpin::merge_fuzzy_candidates(std::move(result), fuzzy_candidates(typed, fuzzy), matched_letters);
+        auto fuzzy_rows = fuzzy_candidates(typed, fuzzy);
+        std::vector<WordItem> whole_rows;
+        const std::size_t typed_letters = remove_delimiters(raw_input).size();
+        const auto resegmented = quanpin::fuzzy_resegment(raw_input, fuzzy);
+        if (!resegmented.empty())
+        {
+            for (auto &row : fuzzy_candidates(quanpin::join_segments(resegmented), fuzzy))
+                (matched_letters(row) == typed_letters ? whole_rows : fuzzy_rows).push_back(std::move(row));
+        }
+        result = quanpin::merge_fuzzy_candidates(std::move(result), std::move(fuzzy_rows), matched_letters);
+        if (!resegmented.empty())
+            result = quanpin::place_whole_fuzzy_candidates(std::move(result), std::move(whole_rows), typed_letters,
+                                                           matched_letters);
     }
     // Labeling runs after every mutation (including the fuzzy merge) so the
     // returned list and the published candidate list always agree.
@@ -3199,8 +3376,8 @@ std::shared_ptr<const quanpin::LatinWords> QuanpinDictionary::latin_words()
     // 这里清不会撞上正在用的条目。
     if (latin_words_ && refreshed != latin_words_)
     {
-        jianpin_prefix_ = {};
-        split_prefix_ = {};
+        lattice_decode_cache_.clear();
+        split_prefix_.clear();
         lattice_span_cache_.clear();
         lattice_best_path_cache_.clear();
     }

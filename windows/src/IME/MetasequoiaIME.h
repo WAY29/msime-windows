@@ -1,5 +1,7 @@
 #pragma once
 
+#include "InlinePreview.h"
+#include "../../../engine/contracts/chinese_ascii_spacing.h"
 #include "KeyHandlerEditSession.h"
 #include "MetasequoiaIMEBaseStructure.h"
 #include "Ipc.h"
@@ -63,6 +65,8 @@ const DWORD WM_InsertVoiceText = WM_USER + 34;
 // receipt (low 32 bits in wParam, high in lParam) is answered "not written"
 // from the owner thread, which holds the Main pipe.
 const DWORD WM_RejectVoiceInsert = WM_USER + 35;
+// The Server's English-candidates mode changed (wParam 1 = on): re-sync the followed punctuation.
+const DWORD WM_SyncEnglishCandidatesPunctuation = WM_USER + 36;
 constexpr ULONG_PTR SMART_PUNCTUATION_SENDINPUT_EXTRA_INFO = 0x4D535050u;
 constexpr ULONG_PTR PAIRED_PUNCTUATION_SENDINPUT_EXTRA_INFO = 0x4D535051u;
 // Synthetic input that this tip generates carries a marker meaning "this tip
@@ -281,7 +285,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     void _ReleaseGameInput();
     // A result output requests strict cycle handling: retain a refused composition
     // for the existing failure reset instead of relinquishing its ownership.
-    void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL isCalledFromDeactivate = FALSE,
+    void _TerminateComposition(TfEditCookie ec, _In_ ITfContext *pContext, BOOL discardPreview = FALSE,
                                _Out_opt_ HRESULT *endResult = nullptr);
     void _SaveCompositionContext(_In_ ITfContext *pContext);
     // Reads the committed text of a terminating composition and queues one
@@ -342,7 +346,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     // plain arrow move and the Server-driven unit jump.
     HRESULT _SetCompositionCaretSelection(TfEditCookie ec, _In_ ITfContext *pContext);
     HRESULT _HandleCompositionPunctuation(TfEditCookie ec, _In_ ITfContext *pContext, UINT code, WCHAR wch,
-                                          uint64_t requestId, const std::wstring &prefetchedText);
+                                          uint64_t requestId, const std::wstring &prefetchedText,
+                                          bool prefetchedVerbatim = false);
     // Character immediately before the caret / composition start (0 if unavailable).
     WCHAR _GetPrecedingDocumentChar(TfEditCookie ec, _In_ ITfContext *pContext);
     // The characters immediately before the caret / composition start, oldest
@@ -413,6 +418,25 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     void _UpdateSmartPunctuationShadow(UINT code, WCHAR wch, bool isEaten);
     void _InvalidateSmartPunctuationShadow();
     HRESULT _HandleCompositionDoubleSingleByte(TfEditCookie ec, _In_ ITfContext *pContext, WCHAR wch);
+
+    // 中英文间加空格（ChineseAsciiSpacingChanged）：上屏文字与文档前后文字的交界在这里补。规则在
+    // engine/contracts/chinese_ascii_spacing.h；Server 只管同一次上屏内部。
+    bool _IsChineseAsciiSpacingActive() const;
+    // 读 anchor 一侧（before 为真是起点之前，否则是终点之后）紧挨着的字符。只动 anchor 的副本。
+    FanyImeChineseAsciiSpacing::Neighbor _ReadChineseAsciiSpacingNeighbor(TfEditCookie ec, _In_ ITfContext *pContext,
+                                                                          _In_ ITfRange *anchor, bool before);
+    // 要写在 target（选区或组合）位置的 text 首尾各补不补空格，左边读不到时用 _chineseAsciiSpacingMemory。
+    FanyImeChineseAsciiSpacing::Padding _DecideChineseAsciiSpacing(TfEditCookie ec, _In_ ITfContext *pContext,
+                                                                   _In_ ITfRange *target, std::wstring_view text);
+    // 组合正常结束（候选上屏、回车上屏原文、切换中英文上屏）之前，按两侧文字给组合文字补空格并记下结果。
+    // 返回 false 表示补空格的 SetText 让宿主重入结束了这个组合，调用方不能再碰它。
+    bool _ApplyChineseAsciiSpacingBeforeCommit(TfEditCookie ec, _In_ ITfContext *pContext,
+                                               _In_ ITfComposition *composition);
+    // 记下刚写进文档的文字的最后一个字符，供读不到文档的宿主下次上屏时判断左边。
+    void _RememberChineseAsciiSpacingText(std::wstring_view written);
+    void _ForgetChineseAsciiSpacingMemory();
+    // 每个按键都过一遍：透传给宿主的可打印字符记下它的类别，光标键、删除、回车与其他控制键作废记录。
+    void _NoteKeyForChineseAsciiSpacing(UINT code, WCHAR wch, bool isEaten);
 
     // key event handlers for candidate object.
     HRESULT _HandleCandidateFinalize(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId,
@@ -522,7 +546,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
   private:
     // functions for the composition object.
     HRESULT _HandleCompositionInputWorker(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine,
-                                          TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId);
+                                          TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId,
+                                          bool expectWorkerUiLessPush = false);
     HRESULT _CreateAndStartCandidate(_In_ CCompositionProcessorEngine *pCompositionProcessorEngine, TfEditCookie ec,
                                      _In_ ITfContext *pContext);
     HRESULT _HandleCandidateWorker(TfEditCookie ec, _In_ ITfContext *pContext, uint64_t requestId,
@@ -658,7 +683,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     bool _HasDeferredKeyBarrier() const;
     bool _DeferredKeyQueueHasCapacity() const;
     void _EnsureDeferredKeyProjection();
-    void _ApplyDeferredKeyProjection(const _KEYSTROKE_STATE &keyState, WCHAR wch);
+    void _ApplyDeferredKeyProjection(const _KEYSTROKE_STATE &keyState, WCHAR wch, UINT code = 0);
     // 翻页键触发辅助码：按投影出的缓冲把翻页后紧跟的字母、删短末尾段的退格改成交给 Server 改写的键
     // （FUNCTION_SERVER_COMPOSITION_REWRITE），并按这颗键更新 _pagingHelpcodeHint。每颗进队列的键调一次。
     _KEYSTROKE_STATE _ResolvePagingHelpcodeKeyState(UINT code, WCHAR wch, const _KEYSTROKE_STATE &keyState);
@@ -702,6 +727,12 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     bool _MatchChordInputHotkey(WPARAM wParam, _Out_ GUID *hotkeyGuid) const;
     bool _MatchModifierReleaseHotkey(WPARAM wParam, _Out_ GUID *hotkeyGuid);
     bool _QueueInputHotkey(_In_ ITfContext *pContext, REFGUID hotkeyGuid, _Out_ BOOL *pIsEaten);
+    // 二三候选键里的左右 Shift / Ctrl（engine/contracts/candidate_select_keys.h）：沿用切换中英文的单按判定（中间
+    // 没按过别的键、500 ms 内松开），有输入时把这次松开排成一颗选词键（VK_LSHIFT / VK_RCONTROL 等，Server 改写成
+    // 数字 2 / 3），并解除判定，这次松开就不再切换中英文。左右按 lParam 的扫描码（右 Shift 0x36）/ 扩展位（右 Ctrl）
+    // 区分。mintty 的键盘钩子自己做过单按判定，传 hookVerified 跳过 sink 的那份。
+    bool _TryQueueCandidateSlotRelease(_In_ ITfContext *pContext, WPARAM wParam, LPARAM lParam,
+                                       bool hookVerified = false);
 
     // mintty routes composition over the legacy IMM bridge and never offers a
     // bare modifier key-up to ITfKeyEventSink, so there is no sink event to
@@ -714,7 +745,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     // AGENTS.md asks that hooks in the injected DLL stay the exception.
     void _InitBareShiftKeyboardHook();
     void _UninitBareShiftKeyboardHook();
-    void _HandleHookedBareShiftRelease(UINT sequence);
+    void _HandleHookedBareShiftRelease(UINT sequence, bool right);
     void _MarkBareShiftHandled();
     static LRESULT CALLBACK _BareShiftKeyboardHookProc(int code, WPARAM wParam, LPARAM lParam);
     static thread_local CMetasequoiaIME *_bareShiftHookOwner;
@@ -726,11 +757,13 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     BOOL _IsKeyboardDisabled();
 
     HRESULT _AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString,
-                                 bool voicePreview = false);
+                                 InlinePreview preview = InlinePreview::None);
     HRESULT _AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString,
                                 bool requireSelection = false);
     HRESULT _InsertTextToComposition(TfEditCookie ec, _In_ ITfContext *pContext, _In_ CStringRange *pstrAddString,
-                                     bool preedit = false, bool voicePreview = false);
+                                     bool preedit = false, InlinePreview preview = InlinePreview::None);
+    std::wstring _ApplyCharacterWidthForCommit(const std::wstring &text);
+    HRESULT _ApplyCharacterWidthToComposition(TfEditCookie ec, _In_ ITfContext *pContext);
 
     BOOL _FindComposingRange(TfEditCookie ec, _In_ ITfContext *pContext, _In_ ITfRange *pSelection,
                              _Outptr_result_maybenull_ ITfRange **ppRange);
@@ -792,7 +825,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
 
     BOOL _IsKeyEaten(_In_ ITfContext *pContext, UINT codeIn, _Out_ UINT *pCodeOut, _Out_writes_(1) WCHAR *pwch,
                      _Out_opt_ _KEYSTROKE_STATE *pKeyState, _In_opt_ const WCHAR *translatedWch = nullptr,
-                     bool freshCompositionState = false);
+                     bool freshCompositionState = false, LPARAM keyData = 0);
 
     bool _IsCompositionActiveForKeyGuard();
     bool _PassThroughGameKey(WPARAM key);
@@ -868,6 +901,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     // guidatom for the display attibute.
     TfGuidAtom _gaDisplayAttributeInput;
     TfGuidAtom _gaDisplayAttributeConverted;
+    TfGuidAtom _gaDisplayAttributeJapanesePending;
 
     CANDIDATE_MODE _candidateMode;
     CCandidateListUIPresenter *_pCandidateListUIPresenter;
@@ -921,6 +955,19 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     // document read is used only while this is invalid.
     WCHAR _smartPunctuationShadowChar = 0;
     bool _smartPunctuationShadowValid = false;
+
+    // 中英文间加空格的后备记录：最近一次确知到达文档的字符（本 TIP 写进去的上屏文字，或透传给宿主的
+    // 可打印按键）。只在宿主不给读文档时用来判断上屏位置左边是什么；文档读得到时一律以文档为准，
+    // 鼠标点到别处这类没有按键的光标移动才不会被它带偏。焦点会话一变就不算数。
+    struct ChineseAsciiSpacingMemory
+    {
+        FanyImeChineseAsciiSpacing::CharClass lastClass = FanyImeChineseAsciiSpacing::CharClass::Other;
+        // 本 TIP 上屏写下的最后一个 UTF-16 单元；透传按键记下的不填（0）。
+        WCHAR lastUnit = 0;
+        bool valid = false;
+        uint64_t focusToken = 0;
+    };
+    ChineseAsciiSpacingMemory _chineseAsciiSpacingMemory;
 
     // Pairs whose closing half was auto-inserted and still sits immediately to
     // the right of the caret, innermost last.
@@ -998,7 +1045,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     UINT _voiceCompositionAssembleMsg = 0;
     wchar_t _voiceCompositionAssembleGeneration = 0;
     bool _voiceCompositionAssembleActive = false;
-    bool _voiceCompositionActive = false;
+    InlinePreview _inlinePreview = InlinePreview::None;
     std::atomic<bool> _localSessionResetPending;
     std::atomic<UINT> _localSessionResetToken;
     bool _localResetEditSessionQueued;
@@ -1037,6 +1084,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     std::wstring _deferredProjectedRawInput;
     size_t _deferredProjectedCaret;
     bool _deferredProjectedCandidateActive;
+    bool _deferredProjectedZhuyinListOpen = false;
     // 翻页键触发辅助码：按进入队列的顺序，上一颗交给 Server 的键是不是生效分组里的翻页键（高亮上下移动不改它）。
     // 只是预判：紧跟的字母照它交给 Server 决定，进不进辅助码以 Server 的回复为准，所以猜多了只多一次同步往返。
     bool _pagingHelpcodeHint = false;

@@ -17,6 +17,7 @@
 #include "settings/profile_icon.h"
 #include "settings/input_method_install.h"
 #include "settings/dictionary_manager.h"
+#include "settings/native/native_settings_traditional.h"
 #include "settings/native/native_settings_window.h"
 #include "settings/user_data_backup.h"
 #include "settings/sync_merge.h"
@@ -45,6 +46,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shellscalingapi.h>
 
 #include <algorithm>
 #include <array>
@@ -57,6 +59,7 @@
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shcore.lib")
 
 namespace json = boost::json;
 
@@ -109,6 +112,10 @@ std::atomic<bool> g_user_data_backup_busy{false};
 std::atomic<bool> g_user_data_sync_busy{false};
 // appearance.settings_window_linger 的 UI 线程副本，由 ConfigCompletion 更新。
 std::string g_settings_window_linger = "off";
+// appearance.settings_traditional 的 UI 线程副本（由 ConfigCompletion 更新），和本进程启动时装上的那一份。
+// 两者不同说明用户这次改了开关：关窗时直接退出，下次打开按新设置建界面。
+bool g_settings_traditional = false;
+bool g_settings_traditional_applied = false;
 std::wstring g_last_config_message;
 bool g_worker_com_initialized = false; // worker-only
 void CloseSettings(HWND hwnd);
@@ -424,7 +431,10 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
          {{"input",
            {{"mode", GetConfiguredInputMode()},
             {"schema", GetConfiguredInputSchemeName()},
+            {"japanese_edit_by_kana", GetConfiguredJapaneseEditByKana()},
             {"japanese_schema", GetConfiguredJapaneseSchema()},
+            {"japanese_inline_style", std::string(japanese::PreeditStyleName(GetConfiguredJapanesePreeditStyle(false)))},
+            {"japanese_candidate_style", std::string(japanese::PreeditStyleName(GetConfiguredJapanesePreeditStyle(true)))},
             {"character_set", GetConfiguredCharacterSet()},
             {"default_ime_mode", GetConfiguredDefaultImeMode()},
             {"ime_mode_scope", GetConfiguredImeModeScope()},
@@ -435,6 +445,12 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"escape_keeps_selected_word", GetConfiguredEscapeKeepsSelectedWord()},
             {"enter_learns_english_word", GetConfiguredEnterLearnsEnglishWord()},
             {"english_commit_with_space", GetConfiguredEnglishCommitWithSpace()},
+            {"chinese_ascii_spacing", GetConfiguredChineseAsciiSpacing()},
+            {"chinese_ascii_spacing_within_word", GetConfiguredChineseAsciiSpacingWithinWord()},
+            {"second_third_semicolon_quote", GetConfiguredSecondThirdSemicolonQuote()},
+            {"second_third_shift", GetConfiguredSecondThirdShift()},
+            {"second_third_ctrl", GetConfiguredSecondThirdCtrl()},
+            {"quanpin_quote_selects_third", GetConfiguredQuanpinQuoteSelectsThird()},
             {"wubi_z_mode", GetConfiguredWubiZMode()},
             {"wubi_four_code_auto_commit", GetConfiguredWubiFourCodeAutoCommit()},
             {"wubi_fifth_code_top_commit", GetConfiguredWubiFifthCodeTopCommit()},
@@ -446,6 +462,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"smart_punctuation_direct_letter", GetConfiguredSmartPunctuationDirectLetterEnabled()},
             {"smart_punctuation_repeat_to_chinese", GetConfiguredSmartPunctuationRepeatToChineseEnabled()},
             {"paired_punctuation", GetConfiguredPairedPunctuationEnabled()},
+            {"discard_spelling_on_blur", GetConfiguredDiscardSpellingOnBlurEnabled()},
             {"enumeration_comma_backslash", GetConfiguredEnumerationCommaBackslashEnabled()},
             {"enumeration_comma_slash", GetConfiguredEnumerationCommaSlashEnabled()},
             {"punctuation_lock", GetConfiguredPunctuationLock()},
@@ -474,6 +491,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"floating_toolbar_character_set", toolbar.character_set},
             {"floating_toolbar_emoji", toolbar.emoji},
             {"floating_toolbar_screen_keyboard", toolbar.screen_keyboard},
+            {"floating_toolbar_handwriting", toolbar.handwriting},
             {"floating_toolbar_settings", toolbar.settings},
             {"floating_toolbar_scale", GetConfiguredFloatingToolbarScale()},
             {"floating_toolbar_font_size", GetConfiguredFloatingToolbarFontSize()},
@@ -559,6 +577,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
            {{"switch_language_shift", GetConfiguredSwitchLanguageShiftEnabled()},
             {"switch_language_ctrl", GetConfiguredSwitchLanguageCtrlEnabled()},
             {"switch_language_ctrl_alt_space", GetConfiguredSwitchLanguageCtrlAltSpaceEnabled()},
+            {"toggle_japanese_ctrl_shift_r", GetConfiguredJapaneseShortcutEnabled()},
             {"toggle_character_set_ctrl_shift_f", GetConfiguredCharacterSetShortcutEnabled()},
             {"commit_pinyin_shift_enter", GetConfiguredPinyinCommitShortcutEnabled()},
             {"input_state_shortcuts", BuildInputStateShortcutMetadata()},
@@ -566,6 +585,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"frequency_adjustment",
            {{"mode", frequency.mode},
             {"wubi_mode", frequency.wubi_mode},
+            {"japanese_mode", frequency.japanese_mode},
             {"trigger_count", frequency.trigger_count},
             {"linear_step", frequency.linear_step}}},
           {"utility",
@@ -598,6 +618,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
           {"appearance",
            {{"settings_window_linger", GetConfiguredSettingsWindowLinger()},
             {"settings_launch_animation", GetConfiguredSettingsLaunchAnimation()},
+            {"settings_traditional", GetConfiguredSettingsTraditional()},
             {"auto_download_update", GetConfiguredAutoDownloadUpdate()},
             {"candidate_window_layout", GetConfiguredCandidateWindowLayout()},
             {"candidate_window_follow_cursor", GetConfiguredCandidateWindowFollowCursor()},
@@ -606,11 +627,10 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"candidate_window_fixed_width", GetConfiguredCandidateWindowFixedWidth()},
             {"candidate_window_fixed_width_ratio", GetConfiguredCandidateWindowFixedWidthRatio()},
             {"candidate_window_fixed_height", GetConfiguredCandidateWindowFixedHeight()},
+            {"candidate_window_fixed_height_ratio", GetConfiguredCandidateWindowFixedHeightRatio()},
             {"candidate_skin", GetConfiguredCandidateSkin()},
             {"candidate_window_preedit_style", GetConfiguredCandidateWindowPreeditStyle()},
             {"candidate_window_preedit_shuangpin_quanpin", GetConfiguredCandidateWindowPreeditShuangpinQuanpin()},
-            {"candidate_fixed_badge", GetConfiguredCandidateFixedBadge()},
-            {"candidate_fixed_badge_style", GetConfiguredCandidateFixedBadgeStyle()},
             {"candidate_ai_badge_style", GetConfiguredCandidateAiBadgeStyle()},
             {"tsf_preedit_style", GetConfiguredTsfPreeditStyle()},
             {"tsf_preedit_shuangpin_quanpin", GetConfiguredTsfPreeditShuangpinQuanpin()},
@@ -634,7 +654,11 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"default_font_css_family", ResolveSystemFontFamilyForCss(GetConfiguredCandidateDefaultFont())},
             {"font_size", GetConfiguredCandidateFontSize()},
             {"candidate_window_preedit_font_size", GetConfiguredCandidateWindowPreeditFontSize()},
+            {"translation_font", GetConfiguredCandidateTranslationFont()},
+            {"translation_font_size", GetConfiguredCandidateTranslationFontSize()},
             {"cand_text_color", GetConfiguredCandidateTextColor()},
+            {"first_candidate_text_color", GetConfiguredFirstCandidateTextColor()},
+            {"first_candidate_background", GetConfiguredFirstCandidateBackground()},
             {"system_fonts", GetSystemFontFamilies()},
             {"external_candidate_skins", std::move(external_skins)},
             {"candidate_skin_scan_issues", std::move(skin_issues)},
@@ -658,6 +682,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"doubao_enable_itn", voice.doubao_enable_itn},
             {"doubao_enable_punc", voice.doubao_enable_punc},
             {"doubao_enable_ddc", voice.doubao_enable_ddc},
+            {"doubao_enable_nonstream", voice.doubao_enable_nonstream},
             {"doubao_boosting_table_id", voice.doubao_boosting_table_id},
             {"asr_model", voice.asr_model},
             {"local_asr_model", voice.local_asr_model},
@@ -720,6 +745,7 @@ std::wstring BuildConfigMessage(bool refresh_skin_catalog)
             {"models", ai.models},
             {"providers", ProviderEntriesJson(ai)},
             {"candidate_limit", ai.candidate_limit},
+            {"candidate_position", ai.candidate_position},
             {"thinking", ai.thinking},
             {"json_mode", ai.json_mode},
             {"prompt", ai.prompt},
@@ -811,9 +837,11 @@ SerialTaskQueue::Completion ConfigCompletion(bool refresh_skin_catalog = false, 
     auto message = BuildConfigMessage(refresh_skin_catalog);
     TraceStartup("worker: BuildConfigMessage end");
     const bool light = ResolveConfiguredTheme(GetConfiguredThemeSettings()) == "light";
-    return [message = std::move(message), light, linger = GetConfiguredSettingsWindowLinger(), force_snapshot] {
+    return [message = std::move(message), light, linger = GetConfiguredSettingsWindowLinger(),
+            traditional = GetConfiguredSettingsTraditional(), force_snapshot] {
         g_settings_light = light;
         g_settings_window_linger = linger;
+        g_settings_traditional = traditional;
         ApplySettingsChromeTheme();
         if (g_native)
             g_native->SetLightTheme(light);
@@ -846,6 +874,11 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredInputMode(json::value_to<std::string>(data.at("value")));
     if (path == "input.schema")
         return SetConfiguredInputScheme(json::value_to<std::string>(data.at("value")));
+    if (path == "input.japanese_inline_style" || path == "input.japanese_candidate_style")
+        return SetConfiguredJapanesePreeditStyle(path == "input.japanese_candidate_style",
+                                                 json::value_to<std::string>(data.at("value")));
+    if (path == "input.japanese_edit_by_kana")
+        return SetConfiguredJapaneseEditByKana(json::value_to<bool>(data.at("value")));
     if (path == "input.japanese_schema")
         return SetConfiguredJapaneseSchema(json::value_to<std::string>(data.at("value")));
     if (path == "input.character_set")
@@ -868,6 +901,18 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredEnterLearnsEnglishWord(json::value_to<bool>(data.at("value")));
     if (path == "input.english_commit_with_space")
         return SetConfiguredEnglishCommitWithSpace(json::value_to<bool>(data.at("value")));
+    if (path == "input.chinese_ascii_spacing")
+        return SetConfiguredChineseAsciiSpacing(json::value_to<bool>(data.at("value")));
+    if (path == "input.chinese_ascii_spacing_within_word")
+        return SetConfiguredChineseAsciiSpacingWithinWord(json::value_to<bool>(data.at("value")));
+    if (path == "input.second_third_semicolon_quote")
+        return SetConfiguredSecondThirdSemicolonQuote(json::value_to<bool>(data.at("value")));
+    if (path == "input.second_third_shift")
+        return SetConfiguredSecondThirdShift(json::value_to<bool>(data.at("value")));
+    if (path == "input.second_third_ctrl")
+        return SetConfiguredSecondThirdCtrl(json::value_to<bool>(data.at("value")));
+    if (path == "input.quanpin_quote_selects_third")
+        return SetConfiguredQuanpinQuoteSelectsThird(json::value_to<bool>(data.at("value")));
     if (path == "input.wubi_z_mode")
         return SetConfiguredWubiZMode(json::value_to<std::string>(data.at("value")));
     if (path == "input.wubi_four_code_auto_commit")
@@ -890,6 +935,8 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredSmartPunctuationRepeatToChineseEnabled(json::value_to<bool>(data.at("value")));
     if (path == "input.paired_punctuation")
         return SetConfiguredPairedPunctuationEnabled(json::value_to<bool>(data.at("value")));
+    if (path == "input.discard_spelling_on_blur")
+        return SetConfiguredDiscardSpellingOnBlurEnabled(json::value_to<bool>(data.at("value")));
     if (path == "input.enumeration_comma_backslash")
         return SetConfiguredEnumerationCommaBackslashEnabled(json::value_to<bool>(data.at("value")));
     if (path == "input.enumeration_comma_slash")
@@ -912,6 +959,8 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredSettingsWindowLinger(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.settings_launch_animation")
         return SetConfiguredSettingsLaunchAnimation(json::value_to<bool>(data.at("value")));
+    if (path == "appearance.settings_traditional")
+        return SetConfiguredSettingsTraditional(json::value_to<bool>(data.at("value")));
     if (path == "appearance.auto_download_update")
         return SetConfiguredAutoDownloadUpdate(json::value_to<bool>(data.at("value")));
     if (path == "appearance.candidate_window_layout")
@@ -932,16 +981,18 @@ bool ApplyConfigUpdate(const json::object &data)
     }
     if (path == "appearance.candidate_window_fixed_height")
         return SetConfiguredCandidateWindowFixedHeight(json::value_to<bool>(data.at("value")));
+    if (path == "appearance.candidate_window_fixed_height_ratio")
+    {
+        const json::value &value = data.at("value");
+        const double ratio = value.is_double() ? value.as_double() : static_cast<double>(value.as_int64());
+        return SetConfiguredCandidateWindowFixedHeightRatio(ratio);
+    }
     if (path == "appearance.candidate_skin")
         return SetConfiguredCandidateSkin(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.candidate_window_preedit_style")
         return SetConfiguredCandidateWindowPreeditStyle(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.candidate_window_preedit_shuangpin_quanpin")
         return SetConfiguredCandidateWindowPreeditShuangpinQuanpin(json::value_to<bool>(data.at("value")));
-    if (path == "appearance.candidate_fixed_badge")
-        return SetConfiguredCandidateFixedBadge(json::value_to<bool>(data.at("value")));
-    if (path == "appearance.candidate_fixed_badge_style")
-        return SetConfiguredCandidateFixedBadgeStyle(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.candidate_ai_badge_style")
         return SetConfiguredCandidateAiBadgeStyle(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.page_size")
@@ -957,8 +1008,16 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredCandidateFontSize(static_cast<int>(data.at("value").as_int64()));
     if (path == "appearance.candidate_window_preedit_font_size")
         return SetConfiguredCandidateWindowPreeditFontSize(static_cast<int>(data.at("value").as_int64()));
+    if (path == "appearance.translation_font")
+        return SetConfiguredCandidateTranslationFont(json::value_to<std::string>(data.at("value")));
+    if (path == "appearance.translation_font_size")
+        return SetConfiguredCandidateTranslationFontSize(static_cast<int>(data.at("value").as_int64()));
     if (path == "appearance.cand_text_color")
         return SetConfiguredCandidateTextColor(json::value_to<std::string>(data.at("value")));
+    if (path == "appearance.first_candidate_text_color")
+        return SetConfiguredFirstCandidateTextColor(json::value_to<std::string>(data.at("value")));
+    if (path == "appearance.first_candidate_background")
+        return SetConfiguredFirstCandidateBackground(json::value_to<bool>(data.at("value")));
     if (path == "appearance.theme_mode")
         return SetConfiguredThemeMode(json::value_to<std::string>(data.at("value")));
     if (path == "appearance.theme_settings")
@@ -1134,6 +1193,8 @@ bool ApplyConfigUpdate(const json::object &data)
         return SetConfiguredSwitchLanguageCtrlEnabled(json::value_to<bool>(data.at("value")));
     if (path == "keybindings.switch_language_ctrl_alt_space")
         return SetConfiguredSwitchLanguageCtrlAltSpaceEnabled(json::value_to<bool>(data.at("value")));
+    if (path == "keybindings.toggle_japanese_ctrl_shift_r")
+        return SetConfiguredJapaneseShortcutEnabled(json::value_to<bool>(data.at("value")));
     if (path == "keybindings.toggle_character_set_ctrl_shift_f")
         return SetConfiguredCharacterSetShortcutEnabled(json::value_to<bool>(data.at("value")));
     if (path == "keybindings.commit_pinyin_shift_enter")
@@ -2123,7 +2184,21 @@ void HandleClientMessage(HWND hwnd, const std::string &raw)
                 object["dictionary"] = data.at("dictionary");
                 object["protocolVersion"] = metasequoia::webview::Version;
                 if (!metasequoia::webview::Validate(response, "server"))
-                    throw std::runtime_error("Invalid dictionary response");
+                {
+                    // 每个请求都必须有回执：词库面板的批量导入按 requestId 等回执推进下一个文件，
+                    // 这里丢掉响应会让面板一直停在「正在导入」，之后的导入全被挡住。
+                    // 换成一份只带必填字段的失败回执，它不依赖处理结果，必然通过校验。
+                    response = json::object{{"type", "dictionaryResponse"},
+                                            {"requestId", data.at("requestId")},
+                                            {"action", data.at("action")},
+                                            {"dictionary", data.at("dictionary")},
+                                            {"ok", false},
+                                            {"message", "词库操作失败，请重试"},
+                                            {"rows", json::array{}},
+                                            {"protocolVersion", metasequoia::webview::Version}};
+                    if (!metasequoia::webview::Validate(response, "server"))
+                        throw std::runtime_error("Invalid dictionary response");
+                }
                 auto message = string_to_wstring(json::serialize(response));
                 return [message = std::move(message)] { PostToPage(message); };
             });
@@ -2344,7 +2419,7 @@ void HideSettings(HWND hwnd)
     if (g_closing)
         return;
     const std::optional<UINT> linger_ms = SettingsLingerTimeoutMs(g_settings_window_linger);
-    if (linger_ms == 0u)
+    if (linger_ms == 0u || g_settings_traditional != g_settings_traditional_applied)
     {
         CloseSettings(hwnd);
         return;
@@ -2447,7 +2522,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM w_param, LPARAM l_pa
         RECT client{};
         GetClientRect(hwnd, &client);
         const bool light = g_settings_light;
-        HBRUSH brush = CreateSolidBrush(light ? RGB(243, 243, 243) : RGB(32, 32, 32));
+        // --rs-color-background-page-faded, the window color of the settings design.
+        HBRUSH brush = CreateSolidBrush(light ? RGB(248, 248, 248) : RGB(32, 32, 32));
         FillRect(reinterpret_cast<HDC>(w_param), &client, brush);
         DeleteObject(brush);
         return 1;
@@ -2623,15 +2699,56 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
     if (!RegisterClassExW(&window_class))
         return 1;
 
-    const UINT dpi = GetDpiForSystem();
-    const int width = MulDiv(900, dpi, 96);
-    const int height = MulDiv(710, dpi, 96);
-    const int x = (GetSystemMetrics(SM_CXSCREEN) - width) / 2;
-    const int y = (GetSystemMetrics(SM_CYSCREEN) - height) / 2;
+    // 默认窗口按当前屏幕（鼠标所在的那块）等比取：3840x2160 的屏幕上看得见的窗口正好 1417x1144，
+    // 其他分辨率按同样的比例取整，居中在工作区里。屏幕和窗口都是该屏的物理像素，按比例取不涉及
+    // DPI；只有保底的最小尺寸（与 WM_GETMINMAXINFO 的 600x400 DIP 一致）要按该屏的 DPI 换算。
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO monitor_info{sizeof(monitor_info)};
+    if (!GetMonitorInfoW(monitor, &monitor_info))
+    {
+        monitor_info.rcMonitor = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        monitor_info.rcWork = monitor_info.rcMonitor;
+    }
+    UINT dpi_x = 0;
+    UINT dpi_y = 0;
+    const UINT dpi = SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi_x, &dpi_y)) && dpi_x != 0
+                         ? dpi_x
+                         : GetDpiForSystem();
+    const RECT &screen = monitor_info.rcMonitor;
+    const RECT &work = monitor_info.rcWork;
+    const int work_width = work.right - work.left;
+    const int work_height = work.bottom - work.top;
+    const int width =
+        (std::min)((std::max)(MulDiv(screen.right - screen.left, 1417, 3840), MulDiv(600, dpi, 96)), work_width);
+    const int height =
+        (std::min)((std::max)(MulDiv(screen.bottom - screen.top, 1144, 2160), MulDiv(400, dpi, 96)), work_height);
+    const int x = work.left + (work_width - width) / 2;
+    const int y = work.top + (work_height - height) / 2;
     HWND hwnd = CreateWindowExW(0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW, x, y, width, height, nullptr,
                                 nullptr, instance, nullptr);
     if (!hwnd)
         return 1;
+    // 上面的尺寸指看得见的窗口。窗口矩形还含左右和底部不可见的缩放边框，从 DWM 的可见边界量出来
+    // 补上，让看得见的部分正好是这个尺寸、正好居中。
+    {
+        RECT window_rect{};
+        RECT visible{};
+        if (GetWindowRect(hwnd, &window_rect) &&
+            SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible))))
+        {
+            const int left_inset = visible.left - window_rect.left;
+            const int top_inset = visible.top - window_rect.top;
+            const int extra_width = (window_rect.right - window_rect.left) - (visible.right - visible.left);
+            const int extra_height = (window_rect.bottom - window_rect.top) - (visible.bottom - visible.top);
+            if (extra_width >= 0 && extra_height >= 0 && extra_width < width && extra_height < height)
+            {
+                SetWindowPos(hwnd, nullptr, x - left_inset, y - top_inset, width + extra_width, height + extra_height,
+                             SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
     g_settings_hwnd = hwnd;
     g_worker = std::make_unique<SerialTaskQueue>([hwnd] { PostMessageW(hwnd, kWorkerCompleted, 0, 0); },
                                                  [] { ShowSettingsFailure(L"设置操作失败，请重试"); },
@@ -2661,6 +2778,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command_line, int show_
             g_settings_light = initial_light.get();
             // 拿到主题时 worker 上的 InitImeConfig 已经跑完，这里读配置全局量是安全的。
             launch_animation = GetConfiguredSettingsLaunchAnimation();
+            // 繁体显示要在建页面之前装上：控件缓存排好的文字，之后再切换不会重排。
+            g_settings_traditional = GetConfiguredSettingsTraditional();
+            g_settings_traditional_applied = g_settings_traditional;
+            native_settings::ApplySettingsTraditionalDisplay(g_settings_traditional_applied);
         }
         catch (...)
         {

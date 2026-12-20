@@ -1,4 +1,8 @@
 // Production write/cancel bodies run with an in-memory text store. No windows or installed TIP.
+#include "../src/Composition/InlinePreview.h"
+#include "../src/Composition/MultilineCommit.h"
+#include "../../engine/contracts/chinese_ascii_spacing.h"
+#include "../../engine/contracts/character_width.h"
 #include <windows.h>
 #include <msctf.h>
 #include <algorithm>
@@ -280,7 +284,7 @@ class CMetasequoiaIME
     {
         return _pComposition || _gameInputRange;
     }
-    bool _voiceCompositionActive = false;
+    InlinePreview _inlinePreview = InlinePreview::None;
     int _gaDisplayAttributeInput = 0;
     int cancels = 0;
     int commits = 0;
@@ -348,9 +352,16 @@ class CMetasequoiaIME
         _pComposition = nullptr;
         return S_OK;
     }
-    HRESULT _AddComposingAndChar(TfEditCookie, TestContext *, CStringRange *, bool = false);
+    HRESULT _AddComposingAndChar(TfEditCookie, TestContext *, CStringRange *, InlinePreview = InlinePreview::None);
     HRESULT _AddCharAndFinalize(TfEditCookie, TestContext *, CStringRange *, bool = false);
-    HRESULT _InsertTextToComposition(TfEditCookie, TestContext *, CStringRange *, bool = false, bool = false);
+    HRESULT _InsertTextToComposition(TfEditCookie, TestContext *, CStringRange *, bool = false,
+                                     InlinePreview = InlinePreview::None);
+    // Voice preview and commit must not call this at all. Returning the
+    // converted text makes a regression show up in the value checks below.
+    std::wstring _ApplyCharacterWidthForCommit(const std::wstring &text)
+    {
+        return FanyImeCharacterWidth::ToFullWidth(text);
+    }
     HRESULT _HandleUpdateVoiceComposition(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _HandleCommitVoiceComposition(TfEditCookie, TestContext *, const std::wstring &);
     HRESULT _HandleCancelVoiceComposition(TfEditCookie, TestContext *);
@@ -393,6 +404,27 @@ class CMetasequoiaIME
         if (onEnd)
             onEnd();
         return S_OK;
+    }
+    // 中英文间加空格：直接写入（没有组合）时由 _AddCharAndFinalize 自己决定首尾补不补。
+    bool spacingActive = false;
+    FanyImeChineseAsciiSpacing::Padding spacingPadding;
+    std::wstring remembered;
+    bool _IsChineseAsciiSpacingActive() const
+    {
+        return spacingActive;
+    }
+    FanyImeChineseAsciiSpacing::Padding _DecideChineseAsciiSpacing(TfEditCookie, TestContext *, TestRange *,
+                                                                   std::wstring_view)
+    {
+        return spacingPadding;
+    }
+    void _RememberChineseAsciiSpacingText(std::wstring_view written)
+    {
+        remembered.assign(written);
+    }
+    void _ForgetChineseAsciiSpacingMemory()
+    {
+        remembered.clear();
     }
 };
 
@@ -707,6 +739,12 @@ int main()
         check(ime._CommitCandidateText(0, &target, L"a\nb", &completed) == S_OK && completed &&
                   ime.multilineCommits == 1 && target.range.writes == 1,
               "multiline completion permits the caller to continue without inserting again");
+        ime._StartComposition(&target);
+        const std::wstring phrase(200, L'a');
+        ime._CommitCandidateText(0, &target, phrase, &completed, 306);
+        ime._CommitCandidateText(0, &target, phrase, nullptr, 306);
+        check(completed && ime.multilineCommits == 2 && target.range.writes == 1,
+              "a long single-line phrase bypasses the composition exactly once");
     }
     for (const bool accepted : {false, true})
     {
@@ -770,16 +808,16 @@ int main()
     {
         CMetasequoiaIME service;
         TestContext context;
-        check(service._HandleUpdateVoiceComposition(0, &context, L"voice") == S_OK && service._voiceCompositionActive &&
-                  context.range.text == L"voice",
+        check(service._HandleUpdateVoiceComposition(0, &context, L"voice") == S_OK &&
+                  service._inlinePreview == InlinePreview::Voice && context.range.text == L"voice",
               "voice update owns the preview");
         bool voiceMarkerDuringWrite = true;
-        context.range.duringWrite = [&] { voiceMarkerDuringWrite = service._voiceCompositionActive; };
+        context.range.duringWrite = [&] { voiceMarkerDuringWrite = service._inlinePreview == InlinePreview::Voice; };
         CStringRange keyboard{L"keyboard"};
         HRESULT hr = entry == 0   ? service._AddComposingAndChar(0, &context, &keyboard)
                      : entry == 1 ? service._AddCharAndFinalize(0, &context, &keyboard)
                                   : service._InsertTextToComposition(0, &context, &keyboard);
-        check(hr == S_OK && !voiceMarkerDuringWrite && !service._voiceCompositionActive,
+        check(hr == S_OK && !voiceMarkerDuringWrite && service._inlinePreview != InlinePreview::Voice,
               "ordinary write releases voice ownership before reentrant host callbacks");
         int purges = service.engine.purges;
         check(service._HandleCancelVoiceComposition(0, &context) == S_OK && service.cancels == 0 &&
@@ -788,7 +826,7 @@ int main()
         GlobalIme::word_for_creating_word = L"keyboard word";
         GlobalIme::pending_create_word_preedit = L"keyboard pending";
         check(service._HandleUpdateVoiceComposition(0, &context, L"late preview") == S_OK &&
-                  !service._voiceCompositionActive && context.range.text == L"keyboard" &&
+                  service._inlinePreview != InlinePreview::Voice && context.range.text == L"keyboard" &&
                   service.engine.purges == purges,
               "late voice update cannot reclaim keyboard composition");
         for (const std::wstring text : {std::wstring(), std::wstring(L"late result")})
@@ -800,22 +838,54 @@ int main()
                   "late voice commit preserves keyboard text and pending word state");
         }
     }
+    CMetasequoiaIME typing;
+    TestContext editor;
+    typing._StartComposition(&editor);
+    CStringRange spelling;
+    spelling.Set(L"dazi", 4);
+    InlinePreview duringWrite = InlinePreview::None;
+    editor.range.duringWrite = [&] { duringWrite = typing._inlinePreview; };
+    typing._AddComposingAndChar(0, &editor, &spelling, InlinePreview::Spelling);
+    check(duringWrite == InlinePreview::Spelling, "a host ending an unselected spelling sees a disposable preview");
+    CStringRange candidate;
+    candidate.Set(L"打字", 2);
+    typing._InsertTextToComposition(0, &editor, &candidate);
+    check(duringWrite == InlinePreview::None && editor.range.text == L"打字",
+          "a host ending the candidate write sees committed text");
+
     CMetasequoiaIME service;
     TestContext context;
     service._HandleUpdateVoiceComposition(0, &context, L"first");
     bool voiceMarkerDuringWrite = false;
-    context.range.duringWrite = [&] { voiceMarkerDuringWrite = service._voiceCompositionActive; };
+    context.range.duringWrite = [&] { voiceMarkerDuringWrite = service._inlinePreview == InlinePreview::Voice; };
     service._HandleUpdateVoiceComposition(0, &context, L"second");
     check(voiceMarkerDuringWrite && context.range.text == L"second", "streaming update retains voice ownership");
     service._HandleCancelVoiceComposition(0, &context);
-    check(service.cancels == 1 && context.range.text.empty() && !service._voiceCompositionActive,
+    check(service.cancels == 1 && context.range.text.empty() && service._inlinePreview != InlinePreview::Voice,
           "voice cancellation still removes its own preview");
     service._HandleCancelVoiceComposition(0, &context);
     check(service.cancels == 1, "duplicate cancellation is harmless");
     service._HandleUpdateVoiceComposition(0, &context, L"new voice");
     service._HandleCommitVoiceComposition(0, &context, L"final voice");
-    check(service.commits == 1 && !service._voiceCompositionActive && context.range.text == L"final voice",
+    check(service.commits == 1 && service._inlinePreview != InlinePreview::Voice &&
+              context.range.text == L"final voice",
           "a live voice composition still commits normally");
+
+    // 直接写入时按两侧补空格，写进文档和记下来的都是补过的文字；开关关着原样写。
+    CMetasequoiaIME spacing;
+    TestContext document;
+    CStringRange python;
+    python.Set(L"Python", 6);
+    spacing.spacingActive = true;
+    spacing.spacingPadding.before = true;
+    spacing.spacingPadding.after = true;
+    check(spacing._AddCharAndFinalize(0, &document, &python) == S_OK && document.range.text == L" Python " &&
+              spacing.remembered == L" Python ",
+          "direct write pads both edges and remembers the written text");
+    spacing.spacingActive = false;
+    check(spacing._AddCharAndFinalize(0, &document, &python) == S_OK && document.range.text == L"Python" &&
+              spacing.remembered.empty(),
+          "spacing off writes the text unchanged and forgets the memory");
     check(!rendererReferences, "every renderer query releases its temporary reference");
     return failures ? 1 : 0;
 }

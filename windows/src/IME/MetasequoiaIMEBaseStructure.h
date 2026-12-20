@@ -108,13 +108,20 @@ enum KEYSTROKE_FUNCTION
     // cannot), so the key goes through the async Server-candidate-key path and TSF applies the reply instead of
     // editing its buffer. Append-only, like every function above.
     FUNCTION_SERVER_COMPOSITION_REWRITE,
+    FUNCTION_JIS_KANA,
+    FUNCTION_ROMAJI_UNIT_EDIT,
 
     // Home / End inside a composition: move the caret to the start / end of the raw spelling. Like plain Left /
     // Right, TSF moves its own caret and the Server mirrors the move on the same key. Append-only, like every
     // function above.
     FUNCTION_MOVE_HOME,
     FUNCTION_MOVE_END,
-    FUNCTION_INSERT_VOICE_TEXT
+    FUNCTION_INSERT_VOICE_TEXT,
+
+    // Punctuation commit whose prefetchedText is a verbatim (quick phrase)
+    // candidate. The key's punctuation is still appended, but the candidate
+    // text must not follow the character-width switch.
+    FUNCTION_PUNCTUATION_VERBATIM
 };
 
 //---------------------------------------------------------------------

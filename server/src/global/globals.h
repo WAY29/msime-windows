@@ -126,6 +126,10 @@ struct RestoredSelectionHighlight
 
 struct CompositionState
 {
+    bool japanese_romaji = false;
+    bool japanese_kana = false;
+    bool temporary_japanese = false;
+    bool japanese_minus_guard = false;
     std::string segmented_pinyin;
     // 双拼会话的原串切分与转换后的全拼切分，给外观里「双拼显示全拼」两个开关用。只在
     // shuangpin_forms_source 仍等于 segmented_pinyin 时有效：特殊模式、英文模式等改写了
@@ -175,6 +179,10 @@ struct CompositionState
 
     void clear()
     {
+        japanese_romaji = false;
+        japanese_kana = false;
+        temporary_japanese = false;
+        japanese_minus_guard = false;
         segmented_pinyin.clear();
         shuangpin_raw_segmentation.clear();
         shuangpin_quanpin_segmentation.clear();
@@ -379,7 +387,8 @@ struct CandidateUiState
     bool is_num_out_of_range = false;
     // 用户开始选词后保持候选顺序，直到输入变化后重新建立候选列表。
     bool selection_started = false;
-    // 横排固定宽度时，一页实际放得下几个由界面按真实字形量出来回报（note_page_fit）。fitted_counts[i]
+    // 横排固定宽度一行放不下、或字号太大一页高过窗口上限时，一页实际放得下几个由界面按真实字形
+    // 量出来回报（note_page_fit）。fitted_counts[i]
     // 是第 i 页量出来的个数，0 表示还没量过、按 page_size 算；没有任何回报时分页与等长分页完全一样。
     // 每页起点由前面各页的个数累加，换一批候选（set_items）或版式变了（reset_page_fit）就清空。
     std::vector<int> fitted_counts;

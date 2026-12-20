@@ -126,6 +126,8 @@ class CandidatePreview : public msimeui::Container
         float preeditFontSize = 0.0f;
         // The candidate text color setting ("auto" keeps the skin's).
         std::string textColor = "auto";
+        std::string firstTextColor = "auto";
+        bool firstBackground = true;
         bool fitContent = false;
     };
 
@@ -149,8 +151,8 @@ class ToolbarPreview : public msimeui::Visual
         float scale = 1.0f;
         float iconSize = 24.0f;
         bool shadow = true;
-        // fullwidth, punctuation, character_set, emoji, screen_keyboard, settings
-        bool items[6] = {true, true, true, true, false, true};
+        // fullwidth, punctuation, character_set, emoji, screen_keyboard, handwriting, settings
+        bool items[7] = {true, true, true, true, false, false, true};
         bool centered = false; // host justify-content: center
     };
 

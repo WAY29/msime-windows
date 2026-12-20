@@ -20,8 +20,18 @@
 
 namespace ime_config_detail
 {
+#ifdef MSIME_CONFIG_TEST_HOOKS
+// 模拟目录通知丢失，并把 30 秒摘要复核点提前到现在，测试不必真的等 30 秒。
+void SimulateMissedConfigNotificationForTesting();
+// 进程内累计整读 config.toml 的次数：轮询算摘要的次数、LoadImeConfig 读文件的次数。
+uint64_t ConfigHashReadsForTesting();
+uint64_t ConfigLoadReadsForTesting();
+#endif
+
 constexpr int kCandidateFontSizeMin = 12;
-constexpr int kCandidateFontSizeMax = 32;
+constexpr int kCandidateFontSizeMax = 72;
+// 候选译文字号；0 表示自动（候选字号的 78%）。译文本来就比正文小，下限放宽到 8。
+constexpr int kCandidateTranslationFontSizeMin = 8;
 constexpr double kFloatingToolbarScaleMin = 0.75;
 constexpr double kFloatingToolbarScaleMax = 1.5;
 constexpr int kFloatingToolbarFontSizeMin = 16;
@@ -119,13 +129,16 @@ enum class ActiveInputMode
 extern std::atomic<bool> g_configured_input_mode_japanese;
 extern std::atomic<ActiveInputMode> g_active_input_mode;
 extern std::atomic<bool> g_trilingual_cycle_enabled;
-extern std::string g_japanese_schema;
+extern std::atomic_bool g_japanese_kana_layout;
+extern std::atomic<bool> g_japanese_edit_by_kana;
+extern std::atomic<japanese::PreeditStyle> g_japanese_inline_style, g_japanese_candidate_style;
 extern std::string g_character_set;
 extern std::string g_default_ime_mode;
 extern std::string g_ime_mode_scope;
 extern bool g_switch_language_shift_enabled;
 extern bool g_switch_language_ctrl_enabled;
 extern bool g_switch_language_ctrl_alt_space_enabled;
+extern std::atomic<bool> g_japanese_shortcut_enabled;
 extern bool g_character_set_shortcut_enabled;
 extern bool g_commit_pinyin_shift_enter_enabled;
 extern InputStateShortcutValues g_input_state_shortcuts;
@@ -136,11 +149,15 @@ extern std::string g_candidate_default_font;
 extern std::vector<std::string> g_candidate_fallback_fonts;
 extern int g_candidate_font_size;
 extern int g_candidate_window_preedit_font_size;
+extern std::string g_candidate_translation_font;
+extern int g_candidate_translation_font_size;
 extern std::atomic_bool g_diagnostic_log_enabled;
 extern std::atomic_bool g_tsf_diagnostic_log_enabled;
 extern std::atomic_bool g_statistics_enabled;
 extern std::string g_statistics_retention;
 extern std::string g_candidate_text_color;
+extern std::string g_first_candidate_text_color;
+extern bool g_first_candidate_background;
 extern std::string g_shuangpin_schema;
 extern std::string g_wubi_schema;
 extern bool g_wubi_mixed_pinyin;
@@ -149,6 +166,12 @@ extern bool g_wubi_code_hint;
 extern bool g_escape_keeps_selected_word;
 extern bool g_enter_learns_english_word;
 extern bool g_english_commit_with_space;
+extern bool g_chinese_ascii_spacing;
+extern bool g_chinese_ascii_spacing_within_word;
+extern bool g_second_third_semicolon_quote;
+extern bool g_second_third_shift;
+extern bool g_second_third_ctrl;
+extern bool g_quanpin_quote_selects_third;
 extern std::string g_wubi_z_mode;
 extern bool g_wubi_four_code_auto_commit;
 extern bool g_wubi_fifth_code_top_commit;
@@ -197,6 +220,9 @@ extern int g_floating_toolbar_font_size;
 extern bool g_floating_toolbar_auto_hide;
 extern int g_floating_toolbar_auto_hide_delay;
 extern bool g_floating_toolbar_shadow;
+extern bool g_floating_toolbar_position_valid;
+extern int g_floating_toolbar_position_x;
+extern int g_floating_toolbar_position_y;
 extern bool g_english_candidates_enabled;
 extern bool g_candidate_translations_enabled;
 extern std::atomic_bool g_english_candidate_translations_enabled;
@@ -272,6 +298,7 @@ extern bool g_smart_punctuation_direct_digit_enabled;
 extern bool g_smart_punctuation_direct_letter_enabled;
 extern bool g_smart_punctuation_repeat_to_chinese_enabled;
 extern bool g_paired_punctuation_enabled;
+extern bool g_discard_spelling_on_blur_enabled;
 extern bool g_enumeration_comma_backslash_enabled;
 extern bool g_enumeration_comma_slash_enabled;
 extern std::string g_punctuation_lock;
@@ -282,13 +309,13 @@ extern bool g_candidate_window_single_line;
 extern bool g_candidate_window_fixed_width;
 extern double g_candidate_window_fixed_width_ratio;
 extern bool g_candidate_window_fixed_height;
+extern double g_candidate_window_fixed_height_ratio;
 extern std::string g_candidate_skin;
 extern std::string g_candidate_window_preedit_style;
-extern bool g_candidate_fixed_badge;
-extern std::string g_candidate_fixed_badge_style;
 extern std::string g_candidate_ai_badge_style;
 extern std::string g_settings_window_linger;
 extern bool g_settings_launch_animation;
+extern bool g_settings_traditional;
 extern bool g_auto_download_update;
 extern std::string g_theme_mode;
 extern std::string g_theme_settings;
@@ -322,12 +349,14 @@ bool IsHelpcodeSchemaAvailable(const std::string &schema);
 // ime_config_input.cpp：按用户选的行内预编辑样式、「双拼显示全拼」开关和当前方案算出 TSF 实际
 // 使用的样式，写进 GlobalSettings。
 void RefreshEffectiveTsfPreeditStyle();
+// ime_config_input.cpp：辅助码设置写成功之后调用。分号此刻成了生效的引导键而二三候选勾着「; 与 '」时，把后者
+// 取消（两者互斥，后改的一方赢）。
+void ReleaseSecondThirdSemicolonForHelpcode();
 // ime_config_shuangpin.cpp：内置方案直接返回 true；自定义方案重新读文件、解析并登记给引擎，
 // 文件缺失或写错时返回 false，调用方据此回落到小鹤。
 bool LoadShuangpinSchema(const std::string &schema);
 VoiceInputConfig SnapshotVoiceInput();
 bool IsValidCandidateSkinId(const std::string &skin);
-bool IsValidCandidateFixedBadgeStyle(const std::string &style);
 bool IsValidCandidateAiBadgeStyle(const std::string &style);
 bool IsValidSettingsWindowLinger(const std::string &linger);
 bool IsValidTranslationTargetLanguage(const std::string &language);
@@ -337,7 +366,9 @@ bool SetConfiguredAiAssistantProviderValue(std::string_view provider, std::strin
 // ime_config_services.cpp：按当前各段全局配置重建候选词翻译快照。改动 provider、腾讯云、
 // 阿里云、自定义翻译、小牛翻译或 AI 辅助服务商配置的地方，改完都要调一次。
 void PublishTranslationConfig();
-void RememberConfigWriteTime();
+// 本进程刚把 written_text 原样写进 config.toml 后调用：记下文件身份和这份内容的摘要，
+// 免得把自己的写入当成外部变更重载，也省掉一次整文件重读。
+void RememberConfigWriteTime(const std::string &written_text);
 // 记下 ai_providers.json 当前的修改时间。本进程自己保存注册表后调用，免得把自己的写入当成外部变更重载。
 void RememberProviderStoreWriteTime();
 

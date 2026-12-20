@@ -22,6 +22,8 @@
 #include "FanyLog.h"
 #include "Ipc.h"
 #include "../../../engine/contracts/voice_insert_receipt.h"
+#include "../../../engine/contracts/temporary_japanese_input.h"
+#include "../../../engine/contracts/zhuyin_key_policy.h"
 #include "CommonUtils.h"
 #include "Global/FanyDefines.h"
 #include "Utils/FanyUtils.h"
@@ -329,7 +331,7 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
     switch (message)
     {
     case WM_BareShiftRelease:
-        pIME->_HandleHookedBareShiftRelease(static_cast<UINT>(wParam));
+        pIME->_HandleHookedBareShiftRelease(static_cast<UINT>(wParam), lParam != 0);
         return 0;
 
     case WM_CheckGlobalCompartment: {
@@ -913,8 +915,19 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         {
             if (SUCCEEDED(pDocMgrFocus->GetTop(&pContext)) && pContext)
             {
-                const bool useDirectPunctuationSession =
-                    pIME->_candidateMode == CANDIDATE_NONE && !pIME->_IsComposing();
+                // The Japanese function keys carry the entire conversion, including any
+                // selected prefix. Insert it without punctuation processing; unfinished
+                // romaji kept as ASCII still follows the character-width switch.
+                const bool scriptCommit =
+                    FanyImeTemporaryJapanese::IsScriptKey(code) && !request.prefetchedText.empty();
+                if (scriptCommit)
+                {
+                    request.prefetchedText = pIME->_ApplyCharacterWidthForCommit(request.prefetchedText);
+                }
+                const bool prefetchedVerbatim = request.keystrokeFunction == FUNCTION_PUNCTUATION_VERBATIM;
+                const bool useDirectPunctuationSession = !scriptCommit && !prefetchedVerbatim &&
+                                                         pIME->_candidateMode == CANDIDATE_NONE &&
+                                                         !pIME->_IsComposing();
                 if (useDirectPunctuationSession)
                 {
                     pIME->_RequestDirectPunctuationEditSession(pContext, code, wch, request.requestId,
@@ -927,7 +940,9 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
                 {
                     _KEYSTROKE_STATE KeystrokeState;
                     KeystrokeState.Category = CATEGORY_COMPOSING;
-                    KeystrokeState.Function = FUNCTION_PUNCTUATION;
+                    KeystrokeState.Function =
+                        scriptCommit ? FUNCTION_INSERT_TEXT
+                                     : (prefetchedVerbatim ? FUNCTION_PUNCTUATION_VERBATIM : FUNCTION_PUNCTUATION);
                     // No prefetched text and a highlighted candidate is exactly
                     // the condition under which the session reads the commit
                     // reply itself, so this is also the only case where it can
@@ -1031,7 +1046,13 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         // teardown and no queue clear (a late reply is cached by request id).
         // Every other candidate key may commit the highlighted candidate, so
         // it gets the commit reply budget and is never resent once delivered.
-        const bool navigationOnly = IsCandidateNavigationOnlyKey(code);
+        // Under Zhuyin, VK_DOWN while the candidate list is closed opens the
+        // list and waits for CompositionRestored carrying the new list state.
+        const bool zhuyinOpeningList = Global::ZhuyinSchemeEnabled.load(std::memory_order_relaxed) &&
+                                       !Global::JapaneseInputModeEnabled.load(std::memory_order_relaxed) &&
+                                       code == VK_DOWN &&
+                                       !Global::ZhuyinCandidateListOpen.load(std::memory_order_relaxed);
+        const bool navigationOnly = IsCandidateNavigationOnlyKey(code) && !zhuyinOpeningList;
         FanyImeNamedpipeDataToTsf *receivedData = nullptr;
         if (navigationOnly)
         {
@@ -1065,9 +1086,14 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         {
             // For a host that draws the candidates, the reply to a paging or highlight key is the new page: without
             // it the host keeps showing page one while Space commits from the page the Server turned to.
+            auto parsedUiLess = FanyImeUiLessPage::Parse(receivedData->candidate_string);
+            if (const auto listOpen = FanyImeZhuyin::DecodePreeditListOpen(parsedUiLess.preedit))
+            {
+                Global::ZhuyinCandidateListOpen.store(*listOpen, std::memory_order_relaxed);
+            }
             CCandidateListUIPresenter *presenter = pIME->_pCandidateListUIPresenter;
             if (Global::IsUiLessMode() && presenter && !presenter->_IsAsyncCleanupPending() &&
-                presenter->_ApplyUiLessPayload(FanyImeUiLessPage::Parse(receivedData->candidate_string)))
+                presenter->_ApplyUiLessPayload(parsedUiLess))
             {
                 presenter->_NotifyUiLessHost();
             }
@@ -1105,29 +1131,40 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
             pIME->_CompleteDeferredKeyReplay(request.deferredReplayToken);
             break;
         }
-        if (code >= 'A' && code <= 'Z')
+        if (code >= 'A' && code <= 'Z' && wch < 0x80)
         {
-            // A letter only takes this path as the paging helpcode trigger, and the Server answers it with
+            // A Latin letter only takes this path as the paging helpcode trigger, and the Server answers it with
             // CompositionRestored alone. Anything else means the two sides no longer agree on the composition:
             // never commit it as text, resync instead.
             pIME->_FailDeferredKey(request.deferredReplayToken, DeferredKeyFailureReason::HostEditRejected);
             break;
         }
 
-        if (receivedData->msg_type == Global::DataFromServerMsgType::CommitExactText)
+        // A long quick phrase arrives reassembled; resolve it to its type and text.
+        ServerReplyContent reply = ResolveServerReply(*receivedData);
+        if (reply.msgType == Global::DataFromServerMsgType::CommitExactText)
         {
-            pIME->_PostAsyncKeyRequest(WM_AsyncPunctuationCommit, code, wch, request.requestId,
-                                       receivedData->candidate_string, request.focusToken, request.compositionEpoch,
-                                       request.deferredReplayToken);
+            pIME->_PostAsyncKeyRequest(WM_AsyncPunctuationCommit, code, wch, request.requestId, std::move(reply.text),
+                                       request.focusToken, request.compositionEpoch, request.deferredReplayToken);
         }
-        else if (receivedData->msg_type == Global::DataFromServerMsgType::Normal)
+        else if (reply.msgType == Global::DataFromServerMsgType::Normal ||
+                 reply.msgType == Global::DataFromServerMsgType::NormalVerbatim)
         {
             if (wch == 0)
             {
                 pIME->_CompleteDeferredKeyReplay(request.deferredReplayToken);
                 break;
             }
-            std::wstring commitText = receivedData->candidate_string;
+            if (reply.msgType == Global::DataFromServerMsgType::NormalVerbatim)
+            {
+                // Pass the candidate alone: the punctuation handler appends this
+                // key's punctuation and keeps the candidate width untouched.
+                pIME->_PostAsyncKeyRequest(WM_AsyncPunctuationCommit, code, wch, request.requestId,
+                                           std::move(reply.text), request.focusToken, request.compositionEpoch,
+                                           request.deferredReplayToken, FUNCTION_PUNCTUATION_VERBATIM);
+                break;
+            }
+            std::wstring commitText = std::move(reply.text);
             if (code == VK_DECIMAL)
             {
                 commitText.append(L".");
@@ -1221,6 +1258,14 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
     case WM_ApplyCapsLockEdge:
         pIME->_ApplyCapsLockKeyDownSideEffects((GetKeyState(VK_CAPITAL) & 0x0001) != 0);
         break;
+    case WM_SyncEnglishCandidatesPunctuation: {
+        CCompositionProcessorEngine *engine = pIME->GetCompositionProcessorEngine();
+        if (engine && pIME->_GetThreadMgr())
+        {
+            engine->SyncPunctuationWithEnglishCandidates(pIME->_GetThreadMgr(), pIME->_GetClientId(), wParam != 0);
+        }
+        break;
+    }
     case WM_SyncCapsLockPunctuation: {
         CCompositionProcessorEngine *engine = pIME->GetCompositionProcessorEngine();
         if (engine)

@@ -7,13 +7,16 @@
 #include "global/globals.h"
 #include "defines/defines.h"
 #include "engine/common/helpcode_utils.h"
+#include "engine/contracts/candidate_select_keys.h"
 #include "engine/contracts/direct_helpcode.h"
 #include "engine/contracts/input_state_shortcuts.h"
 #include "engine/contracts/mid_sentence_helpcode.h"
 #include "engine/contracts/paging_helpcode.h"
 #include "engine/core/data_path.h"
 #include "engine/core/wubi_profile.h"
+#include "engine/zhuyin/zhuyin_dictionary.h"
 #include "engine/shuangpin/shuangpin_profile.h"
+#include <filesystem>
 
 using namespace ime_config_detail;
 
@@ -37,6 +40,8 @@ std::string GetConfiguredInputSchemeName()
         return "shuangpin";
     case SchemeType::Wubi:
         return "wubi";
+    case SchemeType::Zhuyin:
+        return "zhuyin";
     default:
         return "shuangpin";
     }
@@ -44,7 +49,7 @@ std::string GetConfiguredInputSchemeName()
 
 bool SetConfiguredInputScheme(const std::string &scheme)
 {
-    if (scheme != "quanpin" && scheme != "shuangpin" && scheme != "wubi")
+    if (scheme != "quanpin" && scheme != "shuangpin" && scheme != "wubi" && scheme != "zhuyin")
     {
         return false;
     }
@@ -56,6 +61,12 @@ bool SetConfiguredInputScheme(const std::string &scheme)
     RefreshEffectiveTsfPreeditStyle();
     NotifyImeServerInputSchemeChanged();
     return true;
+}
+
+bool IsZhuyinDictionaryAvailable()
+{
+    std::error_code ec;
+    return std::filesystem::is_regular_file(metasequoia::data_file_path(metasequoia::zhuyin::kDefaultFilename), ec);
 }
 
 const std::string &GetConfiguredCharacterSet()
@@ -77,6 +88,24 @@ bool SetConfiguredCharacterSet(const std::string &character_set)
     // Marshal toolbar refreshes to their owner thread. Settings
     // in a separate process reaches the same refresh through ConfigChanged.
     NotifyImeServer(WM_REFRESH_CHARACTER_SET, L"ConfigChanged");
+    return true;
+}
+
+bool GetConfiguredJapaneseShortcutEnabled()
+{
+    return g_japanese_shortcut_enabled.load();
+}
+bool SetConfiguredJapaneseShortcutEnabled(bool enabled)
+{
+    if (!WriteConfiguredValue("keybindings", "toggle_japanese_ctrl_shift_r", enabled ? "true" : "false"))
+        return false;
+    // Without the shortcut or the cycle nothing can switch back, so drop the runtime language.
+    if (g_japanese_shortcut_enabled.exchange(enabled) && !enabled &&
+        !g_trilingual_cycle_enabled.load(std::memory_order_relaxed))
+    {
+        g_active_input_mode.store(ActiveInputMode::Configured, std::memory_order_relaxed);
+        RefreshEffectiveTsfPreeditStyle();
+    }
     return true;
 }
 
@@ -378,6 +407,168 @@ bool SetConfiguredEnglishCommitWithSpace(bool enabled)
     return true;
 }
 
+bool GetConfiguredChineseAsciiSpacing()
+{
+    return g_chinese_ascii_spacing;
+}
+
+bool SetConfiguredChineseAsciiSpacing(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "chinese_ascii_spacing", enabled ? "true" : "false"))
+    {
+        return false;
+    }
+    g_chinese_ascii_spacing = enabled;
+    return true;
+}
+
+bool GetConfiguredChineseAsciiSpacingWithinWord()
+{
+    return g_chinese_ascii_spacing_within_word;
+}
+
+bool SetConfiguredChineseAsciiSpacingWithinWord(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "chinese_ascii_spacing_within_word", enabled ? "true" : "false"))
+    {
+        return false;
+    }
+    g_chinese_ascii_spacing_within_word = enabled;
+    return true;
+}
+
+std::wstring FormatChineseAsciiSpacingWorkerPayload()
+{
+    return g_chinese_ascii_spacing ? L"1" : L"0";
+}
+
+namespace
+{
+// 末尾引导键此刻有没有用：末尾辅助码是引导键式（开着、不是紧跟式、没被直接辅助码盖住），或直接辅助码下开了
+// 用引导键进入末尾辅助码。与设置页 EndTriggerKeysInUse 同一个判断。
+bool EndHelpcodeLeaderKeysInUse()
+{
+    return (g_shuangpin_helpcode_enabled && !g_shuangpin_helpcode_direct && !g_shuangpin_direct_helpcode_enabled) ||
+           (g_shuangpin_direct_helpcode_enabled && g_shuangpin_direct_helpcode_end_trigger);
+}
+
+bool MidHelpcodeLeaderKeysInUse()
+{
+    return g_shuangpin_mid_sentence_helpcode_enabled && !g_shuangpin_direct_helpcode_enabled;
+}
+} // namespace
+
+bool IsConfiguredSemicolonHelpcodeLeaderInUse()
+{
+    return (EndHelpcodeLeaderKeysInUse() && g_shuangpin_helpcode_trigger_semicolon) ||
+           (MidHelpcodeLeaderKeysInUse() && g_shuangpin_mid_sentence_helpcode_semicolon);
+}
+
+namespace ime_config_detail
+{
+void ReleaseSecondThirdSemicolonForHelpcode()
+{
+    // 辅助码的设置刚写成功；这一步失败时两边都开着，运行时引导键优先（见 FormatCandidateSelectKeysWorkerPayload）。
+    if (g_second_third_semicolon_quote && IsConfiguredSemicolonHelpcodeLeaderInUse() &&
+        WriteConfiguredValue("input", "second_third_semicolon_quote", "false"))
+    {
+        g_second_third_semicolon_quote = false;
+    }
+}
+} // namespace ime_config_detail
+
+bool GetConfiguredSecondThirdSemicolonQuote()
+{
+    return g_second_third_semicolon_quote;
+}
+
+bool SetConfiguredSecondThirdSemicolonQuote(bool enabled)
+{
+    // 与分号引导键互斥：勾上时把此刻生效的分号引导键（末尾、句中哪边占着就撤哪边）一起取消，一次写入。末尾
+    // 一侧哪怕因此一个引导键都不剩也照撤，同句中引导键抢走末尾最后一个键的规则（SetHelpcodeTrigger）。
+    const bool release_end = enabled && EndHelpcodeLeaderKeysInUse() && g_shuangpin_helpcode_trigger_semicolon;
+    const bool release_mid = enabled && MidHelpcodeLeaderKeysInUse() && g_shuangpin_mid_sentence_helpcode_semicolon;
+    std::vector<ConfigValueUpdate> updates;
+    updates.push_back({"input", "second_third_semicolon_quote", enabled ? "true" : "false"});
+    if (release_end)
+        updates.push_back({"helpcode", "shuangpin_helpcode_trigger_semicolon", "false"});
+    if (release_mid)
+        updates.push_back({"helpcode", "shuangpin_mid_sentence_helpcode_semicolon", "false"});
+    if (!WriteConfiguredValues(updates))
+    {
+        return false;
+    }
+    g_second_third_semicolon_quote = enabled;
+    if (release_end)
+        g_shuangpin_helpcode_trigger_semicolon = false;
+    if (release_mid)
+        g_shuangpin_mid_sentence_helpcode_semicolon = false;
+    return true;
+}
+
+bool GetConfiguredSecondThirdShift()
+{
+    return g_second_third_shift;
+}
+
+bool SetConfiguredSecondThirdShift(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "second_third_shift", enabled ? "true" : "false"))
+    {
+        return false;
+    }
+    g_second_third_shift = enabled;
+    return true;
+}
+
+bool GetConfiguredSecondThirdCtrl()
+{
+    return g_second_third_ctrl;
+}
+
+bool SetConfiguredSecondThirdCtrl(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "second_third_ctrl", enabled ? "true" : "false"))
+    {
+        return false;
+    }
+    g_second_third_ctrl = enabled;
+    return true;
+}
+
+bool GetConfiguredQuanpinQuoteSelectsThird()
+{
+    return g_quanpin_quote_selects_third;
+}
+
+bool SetConfiguredQuanpinQuoteSelectsThird(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "quanpin_quote_selects_third", enabled ? "true" : "false"))
+    {
+        return false;
+    }
+    g_quanpin_quote_selects_third = enabled;
+    return true;
+}
+
+std::wstring FormatCandidateSelectKeysWorkerPayload()
+{
+    // 日语模式的候选键、注音的选字表各有自己的一套，二三候选键不进去。
+    const SchemeType scheme = GetConfiguredActiveInputScheme();
+    FanyImeCandidateSelectKeys::Selection selection;
+    if (scheme != SchemeType::JapaneseRomaji && scheme != SchemeType::Zhuyin)
+    {
+        selection = {g_second_third_semicolon_quote, g_second_third_shift, g_second_third_ctrl};
+    }
+    // 全拼的单引号是隔音符（xi'an），另开了开关才让给第三候选。
+    const bool quote_allowed = scheme != SchemeType::Quanpin || g_quanpin_quote_selects_third;
+    unsigned flags = FanyImeCandidateSelectKeys::FlagsFor(selection, quote_allowed);
+    // 设置里两者互斥；手改配置两边都开着时，双拼下分号归辅助码引导键，单引号照旧选第三候选。
+    if (scheme == SchemeType::Shuangpin && IsConfiguredSemicolonHelpcodeLeaderInUse())
+        flags &= ~FanyImeCandidateSelectKeys::kSemicolon;
+    return std::wstring(1, FanyImeCandidateSelectKeys::PayloadFor<wchar_t>(flags));
+}
+
 const std::string &GetConfiguredShuangpinPreeditMode()
 {
     return g_shuangpin_preedit_mode;
@@ -423,12 +614,16 @@ namespace ime_config_detail
 {
 void RefreshEffectiveTsfPreeditStyle()
 {
-    // 原始按键样式下 TSF 自己显示按键缓冲，从不等 Server 的预编辑；双拼要显示转换后的全拼就得
-    // 让它按分词样式等回包，回包里再按用户选的样式去掉分词符号（见 BuildTsfPreedit）。
-    const bool shuangpin_quanpin = g_tsf_preedit_shuangpin_quanpin && g_tsf_preedit_style == "raw" &&
-                                   GetConfiguredActiveInputScheme() == SchemeType::Shuangpin;
-    GlobalSettings::setTsfPreeditStyle(shuangpin_quanpin ? std::string(GlobalSettings::TsfPreeditStyle::Pinyin)
-                                                         : g_tsf_preedit_style);
+    // 原始按键样式下 TSF 自己显示按键缓冲，从不等 Server 的预编辑；双拼要显示转换后的全拼、
+    // 或注音要显示转换后的繁体中文与未完注音符号（如「你好ㄇㄚ」而非原始 ASCII「su3cl3」）时，
+    // 强制让 TSF 按分词样式等 Server 回包（见 BuildTsfPreedit）。
+    const SchemeType active_scheme = GetConfiguredActiveInputScheme();
+    const bool shuangpin_quanpin =
+        g_tsf_preedit_shuangpin_quanpin && g_tsf_preedit_style == "raw" && active_scheme == SchemeType::Shuangpin;
+    const bool zhuyin_server_preedit = active_scheme == SchemeType::Zhuyin;
+    GlobalSettings::setTsfPreeditStyle((shuangpin_quanpin || zhuyin_server_preedit)
+                                           ? std::string(GlobalSettings::TsfPreeditStyle::Pinyin)
+                                           : g_tsf_preedit_style);
 }
 } // namespace ime_config_detail
 
@@ -444,6 +639,7 @@ bool SetConfiguredShuangpinHelpcodeEnabled(bool enabled)
         return false;
     }
     g_shuangpin_helpcode_enabled = enabled;
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -459,6 +655,7 @@ bool SetConfiguredShuangpinHelpcodeDirect(bool enabled)
         return false;
     }
     g_shuangpin_helpcode_direct = enabled;
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -525,6 +722,7 @@ bool SetHelpcodeTrigger(char trigger, bool end, bool enabled)
     {
         *other_value = false;
     }
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -616,6 +814,7 @@ bool SetConfiguredShuangpinMidSentenceHelpcodeEnabled(bool enabled)
         return false;
     }
     g_shuangpin_mid_sentence_helpcode_enabled = enabled;
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -685,6 +884,7 @@ bool SetConfiguredShuangpinDirectHelpcodeEnabled(bool enabled)
         return false;
     }
     g_shuangpin_direct_helpcode_enabled = enabled;
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -739,6 +939,7 @@ bool SetConfiguredShuangpinDirectHelpcodeEndTrigger(bool enabled)
         return false;
     }
     g_shuangpin_direct_helpcode_end_trigger = enabled;
+    ime_config_detail::ReleaseSecondThirdSemicolonForHelpcode();
     return true;
 }
 
@@ -1208,9 +1409,10 @@ const std::string &GetActiveInputMode()
     }
 }
 
-bool SetActiveInputMode(const std::string &mode)
+bool SetActiveInputMode(const std::string &mode, bool direct_shortcut)
 {
-    if (!g_trilingual_cycle_enabled.load(std::memory_order_relaxed) || (mode != "chinese" && mode != "japanese"))
+    if (!(direct_shortcut ? GetConfiguredJapaneseShortcutEnabled() : GetConfiguredTrilingualCycleEnabled()) ||
+        (mode != "chinese" && mode != "japanese"))
     {
         return false;
     }
@@ -1222,12 +1424,42 @@ bool SetActiveInputMode(const std::string &mode)
 
 const std::string &GetConfiguredJapaneseSchema()
 {
-    return g_japanese_schema;
+    static const std::string romaji = "romaji", kana = "jis_kana";
+    return g_japanese_kana_layout.load() ? kana : romaji;
+}
+
+bool GetConfiguredJapaneseEditByKana()
+{
+    return g_japanese_edit_by_kana.load();
+}
+
+bool SetConfiguredJapaneseEditByKana(bool enabled)
+{
+    if (!WriteConfiguredValue("input", "japanese_edit_by_kana", enabled ? "true" : "false"))
+        return false;
+    g_japanese_edit_by_kana.store(enabled);
+    return true;
+}
+
+japanese::PreeditStyle GetConfiguredJapanesePreeditStyle(bool candidate_window)
+{
+    return (candidate_window ? g_japanese_candidate_style : g_japanese_inline_style).load();
+}
+
+bool SetConfiguredJapanesePreeditStyle(bool candidate_window, const std::string &value)
+{
+    const auto style = japanese::ParsePreeditStyle(value);
+    if (japanese::PreeditStyleName(style) != value ||
+        !WriteConfiguredValue("input", candidate_window ? "japanese_candidate_style" : "japanese_inline_style",
+                              EscapeTomlBasicString(value)))
+        return false;
+    (candidate_window ? g_japanese_candidate_style : g_japanese_inline_style).store(style);
+    return true;
 }
 
 bool SetConfiguredJapaneseSchema(const std::string &schema)
 {
-    if (schema != "romaji")
+    if (schema != "romaji" && schema != "jis_kana")
     {
         return false;
     }
@@ -1235,7 +1467,8 @@ bool SetConfiguredJapaneseSchema(const std::string &schema)
     {
         return false;
     }
-    g_japanese_schema = schema;
+    g_japanese_kana_layout.store(schema == "jis_kana");
+    NotifyImeServerInputSchemeChanged();
     return true;
 }
 
@@ -1246,11 +1479,16 @@ const FrequencyAdjustmentConfig &GetConfiguredFrequencyAdjustment()
 
 bool SetConfiguredFrequencyAdjustmentString(const std::string &key, const std::string &value)
 {
-    if ((key != "mode" && key != "wubi_mode") ||
+    if ((key != "mode" && key != "wubi_mode" && key != "japanese_mode") ||
         (value != "disabled" && value != "pin" && value != "halve" && value != "linear" && value != "promote") ||
         !WriteConfiguredValue("frequency_adjustment", key, EscapeTomlBasicString(value)))
         return false;
-    (key == "mode" ? g_frequency_adjustment.mode : g_frequency_adjustment.wubi_mode) = value;
+    if (key == "japanese_mode")
+        g_frequency_adjustment.japanese_mode = value;
+    else if (key == "wubi_mode")
+        g_frequency_adjustment.wubi_mode = value;
+    else
+        g_frequency_adjustment.mode = value;
     return true;
 }
 

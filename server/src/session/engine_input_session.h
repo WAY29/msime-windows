@@ -1,6 +1,7 @@
 #pragma once
 
 #include "input_session.h"
+#include "model_path_cache.h"
 #include "engine/common/helpcode_utils.h"
 #include "engine/core/input_session.h"
 #include "engine/core/sentence_association_options.h"
@@ -55,6 +56,10 @@ class EngineInputSession : public IInputSession
     bool reads_as_pinyin() const override;
     bool wubi_unique_four_code() const override;
     bool wubi_four_code_is_complete() const override;
+    bool zhuyin_list_open() const override;
+    std::string zhuyin_converted_text() const override;
+    std::string take_zhuyin_committed() override;
+    bool select_zhuyin_candidate(std::size_t index) override;
     bool has_active_helpcode() const override;
     bool accepts_mid_sentence_helpcode_marker(std::size_t caret) const override;
     bool accepts_end_helpcode_marker(std::size_t caret) const override;
@@ -97,4 +102,6 @@ class EngineInputSession : public IInputSession
     std::optional<std::shared_ptr<const quanpin::CharacterModel>> character_model_;
     std::string helpcode_schema_;
     HelpcodeUtils::SharedKeymap helpcode_keymap_;
+    // 模型路径解析结果，models 子树没有名字变化时逐键复用（见 model_path_cache.h）。
+    ModelPathCache model_paths_;
 };

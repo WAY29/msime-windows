@@ -39,7 +39,7 @@ const int MOVETO_BOTTOM = -1;
 //   游戏仍有组合 → _CommitGameCandidate（结束空组合后在原位置写一次）
 //   普通组合     → _InsertTextToComposition（整段写进预编辑，_HandleCompleteCommitFirst 结束组合）
 //   组合不存在   → _AddCharAndFinalize（直接写入选区）
-//   含换行的候选 → _CommitMultilineCandidate（清空并结束组合后逐行写文档）
+//   换行或长短语 → _CommitMultilineCandidate（清空并结束组合后逐行写文档）
 //
 //----------------------------------------------------------------------------
 
@@ -56,7 +56,8 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
     {
         if (!prefetchedText.empty())
         {
-            return _CommitCandidateText(ec, pContext, prefetchedText, nullptr, requestId);
+            return _CommitCandidateText(ec, pContext, _ApplyCharacterWidthForCommit(prefetchedText), nullptr,
+                                        requestId);
         }
 
         UINT serverMsgType = Global::DataFromServerMsgType::OutofRange;
@@ -76,8 +77,9 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
                 // is about to commit.
                 return FANY_S_COMMIT_REPLY_NOT_READY;
             }
-            serverMsgType = receivedData->msg_type;
-            serverCandidateString = receivedData->candidate_string;
+            ServerReplyContent reply = ResolveServerReply(*receivedData);
+            serverMsgType = reply.msgType;
+            serverCandidateString = std::move(reply.text);
         }
 
         if (serverMsgType == Global::DataFromServerMsgType::TransportUnavailable)
@@ -93,10 +95,31 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
         {
             return S_OK;
         }
-        else if (serverMsgType == Global::DataFromServerMsgType::Normal) // 只有正常情况下才会上屏
+        else if (serverMsgType == Global::DataFromServerMsgType::CompositionRestored)
         {
-            std::wstring commitText = serverCandidateString;
-            if (commitText.empty() && keystrokeBufLen > 0 && _IsComposing())
+            // The Server kept the composition alive (a pinned segment, a closed
+            // list, a retracted syllable) and answered with its own copy. Rebuild
+            // TSF's state from that payload -- finalizing here would end the whole
+            // composition while the Server is still composing.
+            return _HandleApplyCompositionRestore(ec, pContext, serverCandidateString);
+        }
+        else if (serverMsgType == Global::DataFromServerMsgType::Preedit)
+        {
+            // Same rule for a Preedit answer: it describes an ongoing composition,
+            // never a commit. Hand it to the input worker instead of finalizing.
+            GlobalIme::pending_create_word_preedit = serverCandidateString;
+            return _HandleCompositionInputWorker(_pCompositionProcessorEngine, ec, pContext, FANY_IME_NO_REQUEST_ID);
+        }
+        else if (serverMsgType == Global::DataFromServerMsgType::CommitExactText ||
+                 serverMsgType == Global::DataFromServerMsgType::Normal ||
+                 serverMsgType == Global::DataFromServerMsgType::NormalVerbatim)
+        {
+            // NormalVerbatim is Normal candidate text the user authored verbatim
+            // (quick phrases): commit it without character-width conversion.
+            const bool verbatim = serverMsgType == Global::DataFromServerMsgType::NormalVerbatim;
+            std::wstring commitText =
+                verbatim ? serverCandidateString : _ApplyCharacterWidthForCommit(serverCandidateString);
+            if (serverMsgType == Global::DataFromServerMsgType::Normal && commitText.empty() && _IsComposing())
             {
                 // The Server cleared its composition but named no text. Commit
                 // the local preedit so both sides end the composition with the
@@ -104,7 +127,8 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalize(TfEditCookie ec, _In_ ITfConte
                 DebugTsfIssue47(L"commit-empty-candidate-guard", requestId, 0, L'\0', CATEGORY_CANDIDATE,
                                 FUNCTION_FINALIZE_CANDIDATELIST, 1, TRUE,
                                 _pCompositionProcessorEngine->GetVirtualKeyLength(), S_FALSE);
-                commitText = GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString();
+                commitText =
+                    _ApplyCharacterWidthForCommit(GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString());
             }
             GlobalIme::word_for_creating_word = L"";
             GlobalIme::pending_create_word_preedit.clear();
@@ -145,7 +169,8 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalizeForVKReturn(TfEditCookie ec, _I
     // matches the Normal branch of _HandleCandidateFinalize and mirrors the
     // Server, which drops its own creating_word state when the candidate
     // presenter teardown below sends HideCandidateWnd.
-    const std::wstring commitText = GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString();
+    const std::wstring commitText =
+        _ApplyCharacterWidthForCommit(GlobalIme::word_for_creating_word + keyStrokebuffer.ToWString());
     GlobalIme::word_for_creating_word.clear();
     GlobalIme::pending_create_word_preedit.clear();
 
@@ -177,6 +202,12 @@ HRESULT CMetasequoiaIME::_HandleCandidateFinalizeForVKReturn(TfEditCookie ec, _I
     }
 
     _HandleComplete(ec, pContext);
+
+    // 中英文间加空格可能在上屏的原文后面补了一个空格（光标右边紧挨着汉字时），那时光标左边是空格。
+    if (committedLastChar != 0 && _chineseAsciiSpacingMemory.valid && _chineseAsciiSpacingMemory.lastUnit != 0)
+    {
+        committedLastChar = _chineseAsciiSpacingMemory.lastUnit;
+    }
 
     // OnTestKeyDown invalidates the shadow for VK_RETURN because Enter usually
     // moves the caret or changes the host document. This Enter was consumed by
@@ -825,12 +856,7 @@ HRESULT CCandidateListUIPresenter::_StartCandidateList(TfClientId tfClientId, _I
     if (_requestUiLessPageOnStart)
     {
         _requestUiLessPageOnStart = FALSE;
-        CCompositionProcessorEngine *pEngine = _pTextService ? _pTextService->GetCompositionProcessorEngine() : nullptr;
-        if (!_isShowMode && pEngine && pEngine->GetVirtualKeyLength() > 0)
-        {
-            WriteCandidateUiPayload(0b111111);
-            SendShowCandidateWndEventToUIProcess();
-        }
+        _RequestUiLessCandidatePage();
     }
 
     return S_OK;
@@ -1557,6 +1583,16 @@ void CCandidateListUIPresenter::_NotifyUiLessHost()
     _updatedFlags = TF_CLUIE_DOCUMENTMGR | TF_CLUIE_COUNT | TF_CLUIE_SELECTION | TF_CLUIE_STRING | TF_CLUIE_PAGEINDEX |
                     TF_CLUIE_CURRENTPAGE;
     _UpdateUIElement();
+}
+
+void CCandidateListUIPresenter::_RequestUiLessCandidatePage()
+{
+    CCompositionProcessorEngine *pEngine = _pTextService ? _pTextService->GetCompositionProcessorEngine() : nullptr;
+    if (!_isShowMode && pEngine && pEngine->GetVirtualKeyLength() > 0)
+    {
+        WriteCandidateUiPayload(0b111111);
+        SendShowCandidateWndEventToUIProcess();
+    }
 }
 
 void CCandidateListUIPresenter::_LoadUiLessCandidatesFromSharedMemory()

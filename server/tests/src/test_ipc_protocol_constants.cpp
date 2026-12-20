@@ -35,7 +35,9 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
     REQUIRE_EQ(Global::DataFromServerMsgType::UiLessComposition, 11u);
     REQUIRE(Global::DataFromServerMsgType::UiLessComposition > Global::DataFromServerMsgType::CommitExactText);
     REQUIRE_EQ(Global::DataFromServerMsgType::TrilingualCycle, 15u);
-    REQUIRE_EQ(Global::DataFromServerMsgType::MaxKnown, Global::DataFromServerMsgType::TrilingualCycle);
+    REQUIRE_EQ(Global::DataFromServerMsgType::CommitLongText, 16u);
+    REQUIRE_EQ(Global::DataFromServerMsgType::NormalVerbatim, 17u);
+    REQUIRE_EQ(Global::DataFromServerMsgType::MaxKnown, Global::DataFromServerMsgType::NormalVerbatim);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::FocusSessionReady, 8u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::PipeReady, 9u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::InsertText, 10u);
@@ -75,7 +77,13 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition, 42u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText, 43u);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::PagingHelpcodeKeysChanged, 44u);
-    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown, 44u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged, 46u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged, 47u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged, 48u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::DiscardSpellingOnBlurChanged, 49u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::ChineseAsciiSpacingChanged, 50u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged, 51u);
+    REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown, 51u);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::FocusSessionReady >
             Global::DataFromServerMsgTypeToTsfWorkerThread::PagingCommaPeriodChanged);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::PipeReady >
@@ -142,10 +150,24 @@ TEST_CASE(ipc_pipe_ready_is_a_distinct_server_reply)
             Global::DataFromServerMsgTypeToTsfWorkerThread::UpdateInstallerReady);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition >
             Global::DataFromServerMsgTypeToTsfWorkerThread::DirectHelpcodeEndTriggerChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::CancelComposition);
     REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::PagingHelpcodeKeysChanged >
             Global::DataFromServerMsgTypeToTsfWorkerThread::InsertVoiceText);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::PagingHelpcodeKeysChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinSchemeChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::ZhuyinCandidateListOpenChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::DiscardSpellingOnBlurChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::DateTimeModeChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::ChineseAsciiSpacingChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::DiscardSpellingOnBlurChanged);
+    REQUIRE(Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged >
+            Global::DataFromServerMsgTypeToTsfWorkerThread::ChineseAsciiSpacingChanged);
     REQUIRE_EQ(Global::DataFromServerMsgTypeToTsfWorkerThread::MaxKnown,
-               Global::DataFromServerMsgTypeToTsfWorkerThread::PagingHelpcodeKeysChanged);
+               Global::DataFromServerMsgTypeToTsfWorkerThread::CandidateSelectKeysChanged);
 }
 
 TEST_CASE(ipc_client_suspension_is_a_distinct_nonterminal_route_reset)
