@@ -158,6 +158,7 @@ constexpr UINT_PTR TIMER_FOCUS_CARET_STATE = 7;
 // below WM_PAINT, so with a timer the host repaints between slices.
 // The id must not collide with the constants above.
 constexpr UINT_PTR TIMER_COMMIT_REPLY_POLL = 8;
+constexpr UINT_PTR TIMER_OVERLAY_TEXT = 9;
 constexpr UINT COMMIT_REPLY_POLL_INTERVAL_MS = 1;
 // Runs after the focus status resend and the reconnect it may trigger, so the
 // Server has activated this client before the badge request arrives.
@@ -274,7 +275,8 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
     bool _IsServerUnavailableFallbackActive() const;
 
     // functions for the composition object.
-    void _SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange = nullptr);
+    void _SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange = nullptr,
+                         bool steamOverlay = false);
     HRESULT _GetCompositionRange(_Out_ ITfRange **range);
     void _ReleaseGameInput();
     // A result output requests strict cycle handling: retain a refused composition
@@ -634,6 +636,7 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
         Kind kind = Kind::KeyDown;
         ITfContext *context = nullptr;
         HWND focusWindow = nullptr;
+        bool steamOverlay = false;
         WPARAM wParam = 0;
         LPARAM lParam = 0;
         WCHAR translatedWch = L'\0';
@@ -844,9 +847,23 @@ class CMetasequoiaIME : public ITfTextInputProcessorEx,
 
     // the current composition object.
     ITfComposition *_pComposition;
-    // With a separate candidate window, an SDL input only needs a selection bookmark.
+    // Private preedit keeps only an insertion bookmark. Steam can change keyboard
+    // ownership without changing the focused HWND or the TSF context.
     ITfRange *_gameInputRange = nullptr;
     HWND _compositionFocusWindow = nullptr;
+    bool _compositionSteamOverlay = false;
+
+    struct PendingOverlayText
+    {
+        HWND window = nullptr;
+        ITfContext *context = nullptr;
+        uint64_t focusToken = 0;
+        std::wstring text;
+    } _pendingOverlayText;
+    ULONGLONG _lastOverlayPostTick = 0;
+    void _CancelOverlayText();
+    void _DrainOverlayText(bool finish);
+    bool _PostOverlayText(HWND window, ITfContext *context, uint64_t focusToken, std::wstring_view text, bool finish);
 
     // guidatom for the display attibute.
     TfGuidAtom _gaDisplayAttributeInput;

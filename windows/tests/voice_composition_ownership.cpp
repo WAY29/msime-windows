@@ -45,9 +45,21 @@ struct TestSelection
     TF_SELECTIONSTYLE style{};
 };
 #define TF_SELECTION TestSelection
+struct TestComposition
+{
+    TestRange *range;
+    HRESULT GetRange(TestRange **out)
+    {
+        *out = range;
+        return S_OK;
+    }
+};
+#define ITfComposition TestComposition
 struct TestContext
 {
     TestRange range;
+    TestComposition composition{&range};
+    int starts = 0;
     TestRange *otherSelection = nullptr;
     int selections = 0;
     int references = 1;
@@ -56,6 +68,16 @@ struct TestContext
     HRESULT insertResult = S_OK;
     std::wstring inserted;
     std::function<void()> onQuery, onInsert;
+    void AddRef()
+    {
+        ++references;
+    }
+    HRESULT StartComposition(TfEditCookie, TestRange *, void *, TestComposition **out)
+    {
+        ++starts;
+        *out = &composition;
+        return S_OK;
+    }
     HRESULT QueryInterface(REFIID, void **out)
     {
         *out = nullptr;
@@ -73,6 +95,11 @@ struct TestContext
     }
     HRESULT InsertTextAtSelection(TfEditCookie, DWORD flags, const wchar_t *text, LONG length, TestRange **out)
     {
+        if (flags == TF_IAS_QUERYONLY && !text && length == 0 && out)
+        {
+            *out = &range;
+            return S_OK;
+        }
         if (flags || !out)
             std::abort();
         ++insertions;
@@ -100,20 +127,13 @@ struct TestContext
     }
 };
 #define ITfContext TestContext
+#define ITfContextComposition TestContext
+#define IID_ITfContextComposition IID_ITfInsertAtSelection
 #define ITfInsertAtSelection TestContext
 #define IID_ITfInsertAtSelection                                                                                       \
     GUID                                                                                                               \
     {                                                                                                                  \
     }
-struct TestComposition
-{
-    TestRange *range;
-    HRESULT GetRange(TestRange **out)
-    {
-        *out = range;
-        return S_OK;
-    }
-};
 struct CStringRange
 {
     std::wstring text;
@@ -152,17 +172,68 @@ HWND GetTestFocus()
 {
     return testFocus;
 }
-static bool gameForeground = true;
+static bool gameForeground = true, sdlWindow = true, overlayActive = false;
+static bool rendererLoaded = false, keyboardExport = true;
+static int rendererReferences = 0;
+#define GetModuleHandleExW GetTestRenderer
+#define GetProcAddress GetTestKeyboardQuery
+#define FreeLibrary ReleaseTestRenderer
 namespace CandidateUiLessPolicy
 {
-bool IsGameTextWindow(HWND window)
+bool IsForegroundTextWindow(HWND window)
 {
     return window && gameForeground && window == testFocus;
 }
+bool IsGameTextWindow(HWND window)
+{
+    return sdlWindow && IsForegroundTextWindow(window);
+}
+BOOL GetTestRenderer(DWORD flags, LPCWSTR name, HMODULE *module)
+{
+    if (flags ||
+        std::wstring_view(name) != (sizeof(void *) == 8 ? L"GameOverlayRenderer64.dll" : L"GameOverlayRenderer.dll"))
+        std::abort();
+    if (!rendererLoaded)
+        return FALSE;
+    ++rendererReferences;
+    *module = reinterpret_cast<HMODULE>(1);
+    return TRUE;
+}
+FARPROC GetTestKeyboardQuery(HMODULE, LPCSTR name)
+{
+    if (std::string_view(name) != "SteamOverlayIsUsingKeyboard")
+        std::abort();
+    return keyboardExport ? reinterpret_cast<FARPROC>(+[]() -> BOOL { return overlayActive; }) : nullptr;
+}
+BOOL ReleaseTestRenderer(HMODULE)
+{
+    --rendererReferences;
+    return TRUE;
+}
 } // namespace CandidateUiLessPolicy
-// A second delivery channel would bypass the one-shot TSF commit.
 #define SendMessageW(...) std::abort()
-#define PostMessageW(...) std::abort()
+static ULONGLONG tick = 100;
+static bool timerActive = false;
+static std::wstring posted, batch;
+static int rejectAt = -1;
+constexpr UINT_PTR TIMER_OVERLAY_TEXT = 9;
+#define GetTickCount64() tick
+#define SetTimer(hwnd, id, delay, callback) (timerActive = true)
+#define KillTimer(hwnd, id) (timerActive = false)
+#define PostMessageW PostTestCharacter
+BOOL PostTestCharacter(HWND window, UINT message, WPARAM unit, LPARAM repeat)
+{
+    if (!overlayActive || window != testFocus || message != WM_CHAR || repeat != 1)
+        std::abort();
+    if (static_cast<int>(posted.size()) == rejectAt)
+        return FALSE;
+    const auto ch = static_cast<wchar_t>(unit);
+    if (batch.find(ch) != std::wstring::npos)
+        std::abort(); // An overlay that coalesces same-tick characters would lose this one.
+    batch += ch;
+    posted += ch;
+    return TRUE;
+}
 namespace MsimeStats
 {
 int ClassifyText(const wchar_t *, size_t)
@@ -216,6 +287,34 @@ class CMetasequoiaIME
     int multilineCommits = 0;
     HRESULT endResult = S_OK;
     HWND _compositionFocusWindow = testFocus;
+    bool _compositionSteamOverlay = false;
+    HWND _msgWndHandle = testFocus;
+    struct PendingOverlayText
+    {
+        HWND window = nullptr;
+        TestContext *context = nullptr;
+        uint64_t focusToken = 0;
+        std::wstring text;
+    } _pendingOverlayText;
+    ULONGLONG _lastOverlayPostTick = 0;
+    void _CancelOverlayText();
+    void _DrainOverlayText(bool);
+    bool _PostOverlayText(HWND, TestContext *, uint64_t, std::wstring_view, bool);
+    bool _IsServerUnavailableFallbackActive() const
+    {
+        return false;
+    }
+    void _SaveCompositionContext(TestContext *)
+    {
+    }
+    void _SetComposition(TestComposition *value, TestRange *range, bool overlay)
+    {
+        ++epoch;
+        _pComposition = value;
+        _gameInputRange = range;
+        _compositionSteamOverlay = overlay;
+        _compositionFocusWindow = testFocus;
+    }
     uint64_t focusToken = 1;
     std::function<void()> onEnd;
     uint64_t _CaptureFocusSessionToken() const
@@ -295,6 +394,14 @@ class CMetasequoiaIME
             onEnd();
         return S_OK;
     }
+};
+
+struct CStartCompositionEditSession
+{
+    CMetasequoiaIME *_pTextService;
+    TestContext *_pContext;
+    bool _keyboard = true;
+    HRESULT DoEditSession(TfEditCookie);
 };
 
 #include "voice_ownership_source.h"
@@ -390,6 +497,118 @@ int main()
               "failed clear/end abort, host termination is respected, and an ambiguous insert never retries");
     }
     Global::GameCandidateAnchor.reset();
+    overlayActive = true;
+    check(!CandidateUiLessPolicy::IsSteamOverlayTextWindow(testFocus), "desktop without the renderer stays on TSF");
+    rendererLoaded = true;
+    keyboardExport = false;
+    check(!CandidateUiLessPolicy::IsSteamOverlayTextWindow(testFocus) && !rendererReferences,
+          "a renderer without a keyboard query is not proof of an active overlay");
+    keyboardExport = true;
+    // A non-SDL game and an SDL game can both lend their keyboard to Steam. The former
+    // has neither a game profile nor a usable anchor. Neither should open a TSF composition.
+    for (bool sdl : {false, true})
+    {
+        sdlWindow = sdl;
+        if (sdl)
+            Global::GameCandidateAnchor = 1;
+        overlayActive = true;
+        for (const std::wstring word : {L"你好", L"你好，", L"额额额", L"我爱我家", L"你好你好", L"😀😁", L"😀😀"})
+        {
+            CMetasequoiaIME ime;
+            TestContext target;
+            CStartCompositionEditSession start{&ime, &target};
+            posted.clear();
+            batch.clear();
+            for (uint64_t id : {301u, 302u})
+            {
+                start.DoEditSession(0);
+                bool completed = false;
+                ime._CommitCandidateText(0, &target, word, &completed, id);
+                ime._CommitCandidateText(0, &target, word, nullptr, id);
+                check(completed && !target.starts && !target.insertions && !target.range.writes && !target.selections,
+                      "overlay selection uses no implicit or explicit TSF result");
+            }
+            for (int i = 0; timerActive && i < 10; ++i)
+            {
+                check(!batch.empty() && !IS_HIGH_SURROGATE(batch.back()), "overlay batch ends on a complete scalar");
+                batch.clear();
+                tick += 16;
+                ime._DrainOverlayText(false);
+            }
+            check(!timerActive && target.references == 1 && posted == word + word && ime.commits == 2,
+                  "two same-tick selections remain distinct and ordered");
+        }
+        overlayActive = false;
+        CMetasequoiaIME ime;
+        TestContext target;
+        CStartCompositionEditSession start{&ime, &target};
+        start.DoEditSession(0);
+        ime._CommitCandidateText(0, &target, L"你好", nullptr, 303);
+        check(sdl ? target.starts == 0 && target.insertions == 1 : target.starts == 1 && target.range.writes == 1,
+              "overlay closed: preserve SDL whole-word delivery and ordinary TSF preedit");
+    }
+    Global::GameCandidateAnchor.reset();
+    {
+        CMetasequoiaIME ime;
+        TestContext target;
+        target.range.text = L"selected game text";
+        overlayActive = true;
+        batch.clear();
+        posted.clear();
+        CStartCompositionEditSession start{&ime, &target};
+        start.DoEditSession(0);
+        ime._CommitCandidateText(0, &target, L"你好", nullptr, 305);
+        check(posted == L"你好" && !target.starts && !target.insertions && !target.range.writes &&
+                  target.range.text == L"selected game text",
+              "overlay text does not replace a selection in the game");
+        ++tick;
+        batch.clear();
+        CStringRange punctuation{L"，"};
+        check(ime._AddCharAndFinalize(0, &target, &punctuation) == S_OK && posted == L"你好，" &&
+                  target.range.text == L"selected game text",
+              "standalone punctuation follows the same single overlay channel");
+        target.onQuery = [] { overlayActive = false; };
+        start.DoEditSession(0);
+        check(!ime._IsComposing() && !target.starts, "a keyboard handoff during the range query cancels the start");
+    }
+    for (int scenario = 0; scenario < 8; ++scenario)
+    {
+        CMetasequoiaIME ime;
+        TestContext target, other;
+        overlayActive = true;
+        posted.clear();
+        batch.clear();
+        CStartCompositionEditSession start{&ime, &target};
+        start.DoEditSession(0);
+        if (scenario == 0)
+            overlayActive = false; // Still the same foreground SDL HWND.
+        if (scenario == 1)
+            target.otherSelection = &other.range;
+        if (scenario == 2)
+            rejectAt = 1;
+        ime._CommitCandidateText(0, &target, L"你好你好", nullptr, 304);
+        ime._CommitCandidateText(0, &target, L"你好你好", nullptr, 304);
+        ime._DrainOverlayText(false);
+        if (scenario == 3)
+            overlayActive = false;
+        if (scenario == 4)
+            ++ime.focusToken;
+        if (scenario == 5)
+            gameForeground = false;
+        if (scenario == 6)
+            ime._CancelOverlayText();
+        tick += scenario == 7 ? 500 : 16;
+        batch.clear();
+        ime._DrainOverlayText(false);
+        check(posted == (scenario < 2    ? L""
+                         : scenario == 2 ? L"你"
+                                         : L"你好") &&
+                  !timerActive && target.references == 1 && !target.insertions && !target.range.writes,
+              "an overlay transition, changed target or failed queue never falls back to game text");
+        rejectAt = -1;
+        gameForeground = true;
+        overlayActive = false;
+    }
     for (auto word :
          {L"你好", L"额额额", L"你好你好", L"我爱我家", L"你你好好", L"😀😀", L"😀😁", L"哈哈哈哈哈哈哈哈哈哈"})
     {
@@ -597,5 +816,6 @@ int main()
     service._HandleCommitVoiceComposition(0, &context, L"final voice");
     check(service.commits == 1 && !service._voiceCompositionActive && context.range.text == L"final voice",
           "a live voice composition still commits normally");
+    check(!rendererReferences, "every renderer query releases its temporary reference");
     return failures ? 1 : 0;
 }

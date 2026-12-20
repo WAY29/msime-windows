@@ -2,6 +2,7 @@
 #include "Globals.h"
 #include "MetasequoiaIME.h"
 #include "CandidateListUIPresenter.h"
+#include "GameCandidateAnchor.h"
 #include "CompositionProcessorEngine.h"
 #include "Compartment.h"
 #include "define.h"
@@ -431,7 +432,9 @@ bool CMetasequoiaIME::_IsKeyEditTargetCurrent(uint64_t focusToken, _In_ ITfConte
     if (_pContext && _pContext != context && !_IsSameComObject(_pContext, context))
         return false;
     // Legacy EDIT controls can share a TSF context even though their keyboard focus moved.
-    if (_pContext && _compositionFocusWindow && _compositionFocusWindow != ::GetFocus())
+    if (_pContext && _compositionFocusWindow &&
+        (_compositionFocusWindow != ::GetFocus() ||
+         _compositionSteamOverlay != CandidateUiLessPolicy::IsSteamOverlayTextWindow(_compositionFocusWindow)))
         return false;
     return !deferredReplayToken ||
            _IsDeferredKeyReplayCurrent(deferredReplayToken, _deferredKeyFocusGeneration, context);
@@ -514,6 +517,7 @@ void CMetasequoiaIME::_RequestLocalSessionReset(_In_opt_ ITfContext *preferredCo
         // valid; the pending gate alone already fences worker deliveries.
         _workerCommitReady.store(false, std::memory_order_release);
     }
+    _CancelOverlayText();
     _ClearPendingIpcRequests();
 
     if (_localResetEditSessionQueued)

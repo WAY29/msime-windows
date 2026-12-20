@@ -1717,7 +1717,7 @@ HRESULT CMetasequoiaIME::_HandleCompositionPunctuation(TfEditCookie ec, _In_ ITf
         CStringRange punctuationString;
         punctuationString.Set(punctuationCommitText.c_str(), punctuationCommitText.length());
         hr = _AddCharAndFinalize(ec, pContext, &punctuationString);
-        if (FAILED(hr))
+        if (hr != S_OK)
         {
             return hr;
         }

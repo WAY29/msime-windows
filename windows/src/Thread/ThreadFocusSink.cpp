@@ -144,6 +144,7 @@ STDAPI CMetasequoiaIME::OnSetThreadFocus()
 
 STDAPI CMetasequoiaIME::OnKillThreadFocus()
 {
+    _CancelOverlayText();
     if (!IsNamedpipeFocusStateOwner(this) || !Global::g_connected)
     {
         return S_OK;
@@ -157,7 +158,8 @@ STDAPI CMetasequoiaIME::OnKillThreadFocus()
     _backspaceHoldArmed = false;
     _focusLostToWindowsTextInputHost = false;
     (void)_CaptureWindowsTextInputHostFocusLoss();
-    if (Global::GameCompatMode && !_focusLostToWindowsTextInputHost && !IsCurrentThreadForegroundInput() &&
+    if ((Global::GameCompatMode || _gameInputRange) && !_focusLostToWindowsTextInputHost &&
+        !IsCurrentThreadForegroundInput() &&
         (_IsComposing() || _pCandidateListUIPresenter || _hasDeferredKeyInFlight || !_deferredKeyDowns.empty()))
         _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
     // Some hosts report only thread-focus loss on an application switch.

@@ -8,13 +8,33 @@
 
 namespace CandidateUiLessPolicy
 {
+inline bool IsForegroundTextWindow(HWND window)
+{
+    return window && window == GetFocus() && window == GetForegroundWindow() &&
+           GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId() && IsWindowUnicode(window);
+}
+
 inline bool IsGameTextWindow(HWND window)
 {
-    if (!window || window != GetFocus() || window != GetForegroundWindow() ||
-        GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() || !IsWindowUnicode(window))
+    if (!IsForegroundTextWindow(window))
         return false;
     wchar_t name[32]{};
     return GetClassNameW(window, name, ARRAYSIZE(name)) && wcscmp(name, L"SDL_app") == 0;
+}
+
+inline bool IsSteamOverlayTextWindow(HWND window)
+{
+    // The overlay borrows the game's window, including in non-SDL games. An installed or
+    // even loaded renderer does not mean the overlay is currently consuming keyboard input.
+    constexpr auto renderer = sizeof(void *) == 8 ? L"GameOverlayRenderer64.dll" : L"GameOverlayRenderer.dll";
+    HMODULE module = nullptr;
+    if (!window || !GetModuleHandleExW(0, renderer, &module))
+        return false;
+    const auto ownsKeyboard =
+        reinterpret_cast<BOOL(__cdecl *)()>(GetProcAddress(module, "SteamOverlayIsUsingKeyboard"));
+    const bool active = ownsKeyboard && IsForegroundTextWindow(window) && ownsKeyboard();
+    FreeLibrary(module);
+    return active;
 }
 
 // Resolve only the host's already loaded SDL3 API, on its main thread. Other games

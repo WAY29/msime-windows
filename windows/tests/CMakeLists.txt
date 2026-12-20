@@ -156,7 +156,9 @@ if(WIN32)
     set(voice_key_source "${CMAKE_CURRENT_SOURCE_DIR}/../src/Key/KeyHandler.cpp")
     set(voice_fixture_generator "${CMAKE_CURRENT_SOURCE_DIR}/generate_voice_ownership_fixture.py")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${voice_composition_source}" "${voice_key_source}" "${voice_fixture_generator}")
+        "${voice_composition_source}" "${CMAKE_CURRENT_SOURCE_DIR}/../src/Composition/StartComposition.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../src/UI/GameCandidateAnchor.h"
+        "${voice_key_source}" "${voice_fixture_generator}")
     execute_process(COMMAND "${Python3_EXECUTABLE}" "${voice_fixture_generator}"
         "${voice_composition_source}" "${voice_key_source}"
         "${CMAKE_CURRENT_BINARY_DIR}/voice_ownership_source.h" COMMAND_ERROR_IS_FATAL ANY)

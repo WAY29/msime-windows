@@ -35,7 +35,7 @@ const int MOVETO_BOTTOM = -1;
 //
 // 候选上屏的唯一入口：空格、数字键、鼠标点选都经 CKeyStateCandidate 的
 // HandleKeyFinalizeCandidatelist / HandleKeyConvert 走到这里。文本按下面的顺序落盘：
-//   SDL 独立预编辑 → _AddCharAndFinalize（在原插入点一次提交完整候选）
+//   独立预编辑   → _AddCharAndFinalize（Steam 浮层只投递字符，SDL 游戏只插入整词）
 //   游戏仍有组合 → _CommitGameCandidate（结束空组合后在原位置写一次）
 //   普通组合     → _InsertTextToComposition（整段写进预编辑，_HandleCompleteCommitFirst 结束组合）
 //   组合不存在   → _AddCharAndFinalize（直接写入选区）

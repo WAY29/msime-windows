@@ -498,6 +498,11 @@ LRESULT CALLBACK CMetasequoiaIME_WindowProc(HWND hWnd, UINT message, WPARAM wPar
         break;
     }
     case WM_TIMER: {
+        if (wParam == TIMER_OVERLAY_TEXT)
+        {
+            pIME->_DrainOverlayText(false);
+            break;
+        }
         if (wParam == TIMER_COMMIT_REPLY_POLL)
         {
             // A committing key could not settle its reply in the last slice, so

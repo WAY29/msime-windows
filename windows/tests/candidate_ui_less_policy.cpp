@@ -5,6 +5,12 @@ int main()
 {
     using namespace CandidateUiLessPolicy;
 
+    if (!ShouldUseIndependentCandidatePath(true, false) || !ShouldUseIndependentCandidatePath(false, true) ||
+        ShouldUseIndependentCandidatePath(false, false))
+    {
+        return 40;
+    }
+
     // A normal host asks for the UI element, so the IME draws it.
     if (!ImeDrawsElement(true, false))
     {
@@ -55,8 +61,11 @@ int main()
 
     // A game can switch input fields without reactivating TSF. The first key must use the new owner.
     if (UseHostPage(false, false, false, false) || !UseHostPage(false, true, false, false) ||
-        !UseHostPage(true, false, false, true))
+        !UseHostPage(true, false, false, false))
         return 10;
+    // A non-listed game can give its keyboard to Steam without reactivating the TIP.
+    if (UseHostPage(true, true, false, true) || !ImeDrawsElement(false, true, false, true))
+        return 41;
     if (!UseHostPage(false, false, true, false) || UseHostPage(false, true, true, true) ||
         UseHostPage(false, false, true, true) || !UseHostPage(false, true, true, false))
         return 11;

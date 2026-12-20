@@ -7,6 +7,7 @@
 #include "CandidateListUIPresenter.h"
 #include "CompositionProcessorEngine.h"
 #include "KeyHandlerEditSession.h"
+#include "GameCandidateAnchor.h"
 #include "KeyFocusRecovery.h"
 #include "KeyRepeatGuard.h"
 #include "CapsLockInputPolicy.h"
@@ -840,6 +841,7 @@ bool CMetasequoiaIME::_QueueDeferredKeyDown(_In_ ITfContext *pContext, WPARAM wP
                    : DeferredKeyDown::Kind::KeyDown;
     key.context = pContext;
     key.focusWindow = ::GetFocus();
+    key.steamOverlay = CandidateUiLessPolicy::IsSteamOverlayTextWindow(key.focusWindow);
     key.wParam = wParam;
     key.lParam = lParam;
     key.translatedWch = translatedWch;
@@ -887,6 +889,7 @@ bool CMetasequoiaIME::_QueueDeferredPreservedKey(_In_ ITfContext *pContext, REFG
     key.kind = DeferredKeyDown::Kind::PreservedKey;
     key.context = pContext;
     key.focusWindow = ::GetFocus();
+    key.steamOverlay = CandidateUiLessPolicy::IsSteamOverlayTextWindow(key.focusWindow);
     key.preservedKey = preservedKey;
     key.focusGeneration = _deferredKeyFocusGeneration;
     key.queuedAt = std::chrono::steady_clock::now();
@@ -898,6 +901,7 @@ bool CMetasequoiaIME::_QueueDeferredPreservedKey(_In_ ITfContext *pContext, REFG
 
 void CMetasequoiaIME::_ClearDeferredKeyDowns()
 {
+    _CancelOverlayText();
     const size_t queuedCount = _deferredKeyDowns.size();
     const bool hadInFlight = _hasDeferredKeyInFlight;
     const uint64_t inFlightToken = _deferredKeyReplayToken;
@@ -1059,6 +1063,8 @@ bool CMetasequoiaIME::_IsDeferredKeyReplayCurrent(uint64_t replayToken, uint64_t
     return replayToken != 0 && _hasDeferredKeyInFlight && _deferredKeyReplayToken == replayToken &&
            focusGeneration == _deferredKeyFocusGeneration && _deferredKeyInFlight.focusGeneration == focusGeneration &&
            (!_deferredKeyInFlight.focusWindow || _deferredKeyInFlight.focusWindow == ::GetFocus()) &&
+           _deferredKeyInFlight.steamOverlay ==
+               CandidateUiLessPolicy::IsSteamOverlayTextWindow(_deferredKeyInFlight.focusWindow) &&
            (expectedContext == nullptr || _deferredKeyInFlight.context == expectedContext);
 }
 
@@ -1177,7 +1183,8 @@ void CMetasequoiaIME::_DrainOneDeferredKeyDown()
         _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
         return;
     }
-    if (key.focusGeneration != _deferredKeyFocusGeneration || (key.focusWindow && key.focusWindow != ::GetFocus()))
+    if (key.focusGeneration != _deferredKeyFocusGeneration || (key.focusWindow && key.focusWindow != ::GetFocus()) ||
+        key.steamOverlay != CandidateUiLessPolicy::IsSteamOverlayTextWindow(key.focusWindow))
     {
         // All queued keys belong to the focused top context that captured
         // them. Never dispatch into another editor after another focus change.

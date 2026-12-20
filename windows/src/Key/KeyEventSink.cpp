@@ -885,12 +885,23 @@ void CMetasequoiaIME::_NotePassthroughStatistics(UINT virtualKey, WCHAR wch, boo
 // only the unfinished composition and its queued edits, never replay the shortcut.
 bool CMetasequoiaIME::_PassThroughGameKey(WPARAM key)
 {
-    if (!Global::GameCompatMode)
+    if (!Global::GameCompatMode && !_gameInputRange && !_pendingOverlayText.context)
         return false;
     const bool switching = key == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000) &&
                            !(GetKeyState(VK_MENU) & 0x8000);
     if (!switching && IsNamedpipeThreadFocused())
+    {
+        if (_pendingOverlayText.context)
+        {
+            if (key == VK_ESCAPE || !CandidateUiLessPolicy::IsSteamOverlayTextWindow(_pendingOverlayText.window))
+                _CancelOverlayText();
+            else if (key == VK_RETURN || key == VK_BACK || key == VK_DELETE || key == VK_TAB ||
+                     (key >= VK_PRIOR && key <= VK_DOWN))
+                _DrainOverlayText(true);
+        }
         return false;
+    }
+    _CancelOverlayText();
     DebugTsfIssue47(switching ? L"game-field-switch" : L"game-background", 0, 0, 0, 0, 0, 0, _IsComposing(), 0, S_OK,
                     _CaptureCompositionEpoch());
     if (!_localSessionResetPending.load(std::memory_order_acquire) &&
@@ -948,7 +959,8 @@ STDAPI CMetasequoiaIME::OnTestKeyDown(ITfContext *pContext, WPARAM wParam, LPARA
     if (_IsComposing() && _compositionFocusWindow && !_localSessionResetPending.load(std::memory_order_acquire))
     {
         const HWND focus = ::GetFocus();
-        if (focus && focus != _compositionFocusWindow)
+        if ((focus && focus != _compositionFocusWindow) ||
+            _compositionSteamOverlay != CandidateUiLessPolicy::IsSteamOverlayTextWindow(focus))
             _ResetSessionAfterFailure(DeferredKeyFailureKind::Resync);
     }
 
@@ -1428,10 +1440,14 @@ CMetasequoiaIME::KeyDownDispatchResult CMetasequoiaIME::_DispatchKeyDown(
             return KeyDownDispatchResult::Complete;
         }
         // Pick one renderer before the first packet. Later layout callbacks can belong to the underlying field.
-        if (Global::GameCompatMode && KeystrokeState.Function == FUNCTION_INPUT && _candidateMode == CANDIDATE_NONE &&
+        if (KeystrokeState.Function == FUNCTION_INPUT && _candidateMode == CANDIDATE_NONE &&
             _pCompositionProcessorEngine->GetVirtualKeyLength() == 0)
         {
-            Global::GameCandidateAnchor = CandidateUiLessPolicy::ResolveGameAnchor();
+            const bool overlay = CandidateUiLessPolicy::IsSteamOverlayTextWindow(GetFocus());
+            Global::GameCandidateAnchor =
+                CandidateUiLessPolicy::ShouldUseIndependentCandidatePath(Global::GameCompatMode, overlay)
+                    ? CandidateUiLessPolicy::ResolveGameAnchor()
+                    : std::nullopt;
         }
         Global::Keycode = code;
         Global::wch = wch;

@@ -14,7 +14,12 @@ namespace CandidateUiLessPolicy
 // Exclusive fullscreen and unresolved positions have no anchor and stay host-drawn.
 constexpr bool UseHostPage(bool activationRequiresHost, bool candidateRequiresHost, bool gameCompat, bool hasAnchor)
 {
-    return gameCompat ? !hasAnchor : (activationRequiresHost || candidateRequiresHost);
+    return !hasAnchor && (gameCompat || activationRequiresHost || candidateRequiresHost);
+}
+
+constexpr bool ShouldUseIndependentCandidatePath(bool gameCompat, bool steamOverlay)
+{
+    return gameCompat || steamOverlay;
 }
 
 // Physical screen coordinates, including on monitors left of the primary display.

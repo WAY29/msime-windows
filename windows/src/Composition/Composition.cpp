@@ -1277,13 +1277,15 @@ void CMetasequoiaIME::_ReleaseGameInput()
 //
 //----------------------------------------------------------------------------
 
-void CMetasequoiaIME::_SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange)
+void CMetasequoiaIME::_SetComposition(_In_opt_ ITfComposition *pComposition, _In_opt_ ITfRange *gameInputRange,
+                                      bool steamOverlay)
 {
     QueueTsfHostWindowDiagnostic(pComposition || gameInputRange ? L"composition-start" : L"composition-clear",
                                  fmt::format(L"epoch={}", _compositionEpoch.load(std::memory_order_acquire)));
     _pComposition = pComposition;
     _gameInputRange = gameInputRange;
     _compositionFocusWindow = _IsComposing() ? ::GetFocus() : nullptr;
+    _compositionSteamOverlay = steamOverlay;
     _compositionStatsCaptured.store(false, std::memory_order_release);
     uint64_t nextEpoch = _compositionEpoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (nextEpoch == 0)
@@ -1448,6 +1450,85 @@ HRESULT CMetasequoiaIME::_AddComposingAndChar(TfEditCookie ec, _In_ ITfContext *
     return S_OK;
 }
 
+void CMetasequoiaIME::_CancelOverlayText()
+{
+    ITfContext *context = _pendingOverlayText.context;
+    if (!context)
+        return;
+    KillTimer(_msgWndHandle, TIMER_OVERLAY_TEXT);
+    _pendingOverlayText = {};
+    context->Release();
+}
+
+void CMetasequoiaIME::_DrainOverlayText(bool finish)
+{
+    if (!_pendingOverlayText.context)
+        return;
+    const ULONGLONG age = GetTickCount64() - _lastOverlayPostTick;
+    if (!finish && age == 0)
+        return;
+
+    KillTimer(_msgWndHandle, TIMER_OVERLAY_TEXT);
+    PendingOverlayText pending = std::move(_pendingOverlayText);
+    _pendingOverlayText = {};
+    // Don't deliver delayed text to a different field after the game's message pump stalls.
+    if (age > 250 || !_PostOverlayText(pending.window, pending.context, pending.focusToken, pending.text, finish))
+        DebugTsfIssue47(L"overlay-text-cancelled", 0, 0, 0, 0, 0, -1, _IsComposing(), 0, S_FALSE, 0);
+    pending.context->Release();
+}
+
+bool CMetasequoiaIME::_PostOverlayText(HWND window, ITfContext *context, uint64_t focusToken, std::wstring_view text,
+                                       bool finish)
+{
+    const uint64_t epoch = _CaptureCompositionEpoch();
+    const uint64_t generation = _deferredKeyFocusGeneration;
+    const auto current = [&] {
+        return _IsKeyEditTargetCurrent(focusToken, context, 0) && _IsCompositionEpochCurrent(epoch) &&
+               generation == _deferredKeyFocusGeneration && CandidateUiLessPolicy::IsSteamOverlayTextWindow(window);
+    };
+    if (!current())
+        return false;
+    if (_pendingOverlayText.context)
+    {
+        if (_pendingOverlayText.window != window || _pendingOverlayText.context != context ||
+            _pendingOverlayText.focusToken != focusToken)
+            return false;
+        _pendingOverlayText.text.append(text);
+        return true;
+    }
+
+    // Steam may coalesce identical WM_CHARs with the same timestamp. Keep all units in order,
+    // including two intentional selections in one tick, and never split a surrogate pair.
+    size_t end = text.size();
+    if (!finish)
+    {
+        if (GetTickCount64() == _lastOverlayPostTick)
+            end = 0;
+        for (size_t i = 1; i < end; ++i)
+        {
+            if (text.substr(0, i).find(text[i]) != std::wstring_view::npos)
+                end = i - (IS_LOW_SURROGATE(text[i]) && IS_HIGH_SURROGATE(text[i - 1]) ? 1 : 0);
+        }
+    }
+    for (size_t i = 0; i < end; ++i)
+    {
+        if (!current() || !::PostMessageW(window, WM_CHAR, text[i], 1))
+            return false;
+    }
+    if (end)
+    {
+        _lastOverlayPostTick = GetTickCount64();
+        MsimeStats::QueueStatisticsEvent(MsimeStats::ClassifyText(text.data(), end));
+    }
+    if (end == text.size())
+        return true;
+    if (!_msgWndHandle || !SetTimer(_msgWndHandle, TIMER_OVERLAY_TEXT, USER_TIMER_MINIMUM, nullptr))
+        return false;
+    context->AddRef();
+    _pendingOverlayText = {window, context, focusToken, std::wstring(text.substr(end))};
+    return true;
+}
+
 //+---------------------------------------------------------------------------
 //
 // _AddCharAndFinalize
@@ -1460,38 +1541,58 @@ HRESULT CMetasequoiaIME::_AddCharAndFinalize(TfEditCookie ec, _In_ ITfContext *p
     if (_pComposition)
         return _InsertTextToComposition(ec, pContext, pstrAddString);
 
-    if (_gameInputRange)
+    const HWND window = _gameInputRange ? _compositionFocusWindow : ::GetFocus();
+    const bool overlay =
+        _gameInputRange ? _compositionSteamOverlay : CandidateUiLessPolicy::IsSteamOverlayTextWindow(window);
+    if (_gameInputRange || overlay)
     {
         const std::wstring_view text(pstrAddString->Get(), pstrAddString->GetLength());
         if (std::any_of(text.begin(), text.end(), [](wchar_t ch) { return ch < L' ' || ch == 0x7f; }))
             return S_FALSE;
-        const HWND window = _compositionFocusWindow;
         const uint64_t token = _CaptureFocusSessionToken();
         const uint64_t epoch = _CaptureCompositionEpoch();
         const uint64_t generation = _deferredKeyFocusGeneration;
         ITfRange *bookmark = _gameInputRange;
-        bookmark->AddRef();
+        if (bookmark)
+            bookmark->AddRef();
         const auto current = [&] {
             return _IsKeyEditTargetCurrent(token, pContext, 0) && _IsCompositionEpochCurrent(epoch) &&
                    generation == _deferredKeyFocusGeneration && _gameInputRange == bookmark &&
-                   CandidateUiLessPolicy::IsGameTextWindow(window);
+                   (overlay ? CandidateUiLessPolicy::IsSteamOverlayTextWindow(window)
+                            : CandidateUiLessPolicy::IsGameTextWindow(window));
         };
         ITfInsertAtSelection *insert = nullptr;
-        const HRESULT query = pContext->QueryInterface(IID_ITfInsertAtSelection, (void **)&insert);
-        if (query != S_OK || !insert)
+        if (!overlay)
         {
-            bookmark->Release();
-            return FAILED(query) ? query : E_FAIL;
+            const HRESULT query = pContext->QueryInterface(IID_ITfInsertAtSelection, (void **)&insert);
+            if (query != S_OK || !insert)
+            {
+                bookmark->Release();
+                return FAILED(query) ? query : E_FAIL;
+            }
         }
         TF_SELECTION selection{};
         ULONG fetched = 0;
         BOOL empty = FALSE;
         const HRESULT hr = pContext->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
-        const bool matches = hr == S_OK && fetched == 1 && selection.range && current() &&
-                             bookmark->IsEmpty(ec, &empty) == S_OK && empty &&
-                             _IsRangeCovered(ec, selection.range, bookmark);
+        bool matches = hr == S_OK && fetched == 1 && selection.range && current();
+        if (matches && bookmark)
+        {
+            matches = _IsRangeCovered(ec, selection.range, bookmark) &&
+                      (overlay ? _IsRangeCovered(ec, bookmark, selection.range)
+                               : bookmark->IsEmpty(ec, &empty) == S_OK && empty);
+        }
         if (selection.range)
             selection.range->Release();
+        if (overlay)
+        {
+            // Even a single TSF insertion can create a transient composition and an IMM result.
+            // Only the original window's queue passes through the overlay without either event.
+            const bool posted = matches && current() && _PostOverlayText(window, pContext, token, text, false);
+            if (bookmark)
+                bookmark->Release();
+            return posted && current() ? S_OK : S_FALSE;
+        }
         // Keep the preedit private. Submit the final word once under the original edit lock.
         // An ambiguous write must never be retried through the game's character queue.
         HRESULT written = S_FALSE;

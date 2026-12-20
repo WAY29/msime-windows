@@ -14,13 +14,16 @@
 class CStartCompositionEditSession : public CEditSessionBase
 {
   public:
-    CStartCompositionEditSession(_In_ CMetasequoiaIME *pTextService, _In_ ITfContext *pContext)
-        : CEditSessionBase(pTextService, pContext)
+    CStartCompositionEditSession(_In_ CMetasequoiaIME *pTextService, _In_ ITfContext *pContext, bool keyboard)
+        : CEditSessionBase(pTextService, pContext), _keyboard(keyboard)
     {
     }
 
     // ITfEditSession
     STDMETHODIMP DoEditSession(TfEditCookie ec);
+
+  private:
+    bool _keyboard;
 };
 
 //+---------------------------------------------------------------------------
@@ -35,25 +38,35 @@ STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec)
     ITfRange *pRangeInsert = nullptr;
     ITfContextComposition *pContextComposition = nullptr;
     ITfComposition *pComposition = nullptr;
+    const HWND window = GetFocus();
+    const bool overlay = CandidateUiLessPolicy::IsSteamOverlayTextWindow(window);
 
     if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection, (void **)&pInsertAtSelection)))
     {
         goto Exit;
     }
 
-    if (FAILED(pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0, &pRangeInsert)))
+    if (pInsertAtSelection->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, NULL, 0, &pRangeInsert) != S_OK ||
+        !pRangeInsert)
     {
         goto Exit;
     }
 
-    // An active Windows composition opens the system preedit window over SDL. Keep only
-    // its insertion point while the Server displays the reading and candidates.
-    if (Global::GameCandidateAnchor && pRangeInsert && !_pTextService->_IsServerUnavailableFallbackActive())
+    // A missing position must not turn an overlay commit back into a TSF result.
+    // Only the candidate UI depends on placement; the keyboard owner determines delivery.
+    if (_keyboard && !_pTextService->_IsServerUnavailableFallbackActive())
     {
+        // A selection behind the overlay belongs to the game. Never replace it with a TSF preedit.
         BOOL empty = FALSE;
-        if (pRangeInsert->IsEmpty(ec, &empty) == S_OK && empty && CandidateUiLessPolicy::IsGameTextWindow(GetFocus()))
+        const bool sdl = Global::GameCandidateAnchor && CandidateUiLessPolicy::IsGameTextWindow(window) &&
+                         pRangeInsert->IsEmpty(ec, &empty) == S_OK && empty;
+        if (CandidateUiLessPolicy::IsSteamOverlayTextWindow(window) != overlay)
+            goto Exit;
+        if (overlay || sdl)
         {
-            _pTextService->_SetComposition(nullptr, pRangeInsert);
+            if (GetFocus() != window)
+                goto Exit;
+            _pTextService->_SetComposition(nullptr, pRangeInsert, overlay);
             pRangeInsert = nullptr; // ownership transferred
             _pTextService->_SaveCompositionContext(_pContext);
             goto Exit;
@@ -68,7 +81,7 @@ STDAPI CStartCompositionEditSession::DoEditSession(TfEditCookie ec)
     if (SUCCEEDED(pContextComposition->StartComposition(ec, pRangeInsert, _pTextService, &pComposition)) &&
         (nullptr != pComposition))
     {
-        _pTextService->_SetComposition(pComposition);
+        _pTextService->_SetComposition(pComposition, nullptr, overlay);
 
         // set selection to the adjusted range
         TF_SELECTION tfSelection;
@@ -116,7 +129,7 @@ Exit:
 void CMetasequoiaIME::_StartComposition(_In_ ITfContext *pContext)
 {
     CStartCompositionEditSession *pStartCompositionEditSession =
-        new (std::nothrow) CStartCompositionEditSession(this, pContext);
+        new (std::nothrow) CStartCompositionEditSession(this, pContext, !_voiceCompositionActive);
 
     if (nullptr != pStartCompositionEditSession)
     {

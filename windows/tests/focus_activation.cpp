@@ -31,7 +31,8 @@ struct ITfContext
 };
 
 using WPARAM = unsigned;
-constexpr int VK_TAB = 9, VK_SHIFT = 16, VK_CONTROL = 17, VK_MENU = 18, S_OK = 0;
+constexpr int VK_BACK = 8, VK_TAB = 9, VK_RETURN = 13, VK_SHIFT = 16, VK_CONTROL = 17, VK_MENU = 18, VK_ESCAPE = 27,
+              VK_PRIOR = 33, VK_DOWN = 40, VK_DELETE = 46, S_OK = 0;
 int heldModifier = 0;
 int GetKeyState(int key)
 {
@@ -51,6 +52,14 @@ HWND GetFocus()
 {
     return focusWindow;
 }
+namespace CandidateUiLessPolicy
+{
+bool overlayActive = false;
+bool IsSteamOverlayTextWindow(HWND window)
+{
+    return overlayActive && window && window == focusWindow;
+}
+} // namespace CandidateUiLessPolicy
 
 struct CMetasequoiaIME
 {
@@ -62,6 +71,23 @@ struct CMetasequoiaIME
     ITfContext *top = nullptr;
     ITfContext *_pContext = nullptr;
     HWND _compositionFocusWindow = 0;
+    bool _compositionSteamOverlay = false;
+    bool _gameInputRange = false;
+    struct
+    {
+        HWND window = 0;
+        ITfContext *context = nullptr;
+    } _pendingOverlayText;
+    int flushed = 0;
+    void _CancelOverlayText()
+    {
+        _pendingOverlayText = {};
+    }
+    void _DrainOverlayText(bool finish)
+    {
+        flushed += finish;
+        _pendingOverlayText = {};
+    }
     bool _hasDeferredKeyInFlight = true;
     uint64_t _deferredKeyReplayToken = 9;
     uint64_t _deferredKeyFocusGeneration = 1;
@@ -70,6 +96,7 @@ struct CMetasequoiaIME
         uint64_t focusGeneration = 1;
         ITfContext *context = nullptr;
         HWND focusWindow = 0;
+        bool steamOverlay = false;
     } _deferredKeyInFlight;
     bool _IsFocusSessionCurrent(uint64_t token, ITfContext *context) const
     {
@@ -310,6 +337,18 @@ int main()
     // reject the old key, and a pushed result has no deferred key to validate against.
     service._deferredKeyInFlight.focusWindow = 1;
     service._compositionFocusWindow = 1;
+    CandidateUiLessPolicy::overlayActive = true;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 0));
+    service._compositionSteamOverlay = true;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 0));
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    service._deferredKeyInFlight.steamOverlay = true;
+    CHECK(service._IsKeyEditTargetCurrent(44, &a, 9));
+    CandidateUiLessPolicy::overlayActive = false;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 0));
+    service._compositionSteamOverlay = false;
+    CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
+    service._deferredKeyInFlight.steamOverlay = false;
     focusWindow = 2;
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 9));
     CHECK(!service._IsKeyEditTargetCurrent(44, &a, 0));
@@ -329,6 +368,18 @@ int main()
     heldModifier = VK_SHIFT;
     Global::GameCompatMode = false;
     CHECK(!service._PassThroughGameKey(VK_TAB));
+    focusWindow = 1;
+    CandidateUiLessPolicy::overlayActive = true;
+    service._pendingOverlayText = {1, &a};
+    CHECK(!service._PassThroughGameKey(VK_BACK) && service.flushed == 1);
+    service._pendingOverlayText = {1, &a};
+    CandidateUiLessPolicy::overlayActive = false;
+    CHECK(!service._PassThroughGameKey(VK_RETURN) && !service._pendingOverlayText.context && service.flushed == 1);
+    service._gameInputRange = true;
+    CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
+    service._gameInputRange = false;
+    service.resets = 0;
+    service._localSessionResetPending = false;
     Global::GameCompatMode = true;
     CHECK(!service._PassThroughGameKey('A'));
     CHECK(service._PassThroughGameKey(VK_TAB) && service.resets == 1);
