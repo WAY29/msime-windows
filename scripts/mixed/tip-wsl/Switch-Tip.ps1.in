@@ -1,0 +1,117 @@
+# Switch only the two Metasequoia IME plug-in registrations. No Microsoft DLL is replaced.
+param([switch]$Apply, [switch]$Rollback)
+$ErrorActionPreference = 'Stop'
+if ($Apply -and $Rollback) { throw 'Choose either -Apply or -Rollback.' }
+if (![Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell.' }
+$version = '__VERSION__'
+$hashes = @{ x64 = '__x64__'; Win32 = '__Win32__' }
+$name = 'MetasequoiaImeTsf.dll'
+$registration = 'SOFTWARE\Classes\CLSID\{E3062E9A-D834-4637-8958-ED8CFA427D01}\InprocServer32'
+$folder = "msime_v$version-mixed.$($hashes.x64.Substring(0,8))-$($hashes.Win32.Substring(0,8))"
+$base = ([version]$version).ToString(3)
+$server = (Get-ItemProperty 'HKLM:\SOFTWARE\Metasequoia\MetasequoiaIME').ServerPath
+if (((Get-Item -LiteralPath $server).VersionInfo.ProductVersion -split '-')[0] -ne $base) {
+    throw "Expected an installed Metasequoia IME Server $base."
+}
+
+function Get-Registration($View) {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+    $key = $machine.OpenSubKey($registration)
+    try {
+        if (!$key -or $key.GetValueKind('') -ne 'String') { throw "Missing Metasequoia registration: $View" }
+        return $key.GetValue('')
+    } finally { if ($key) { $key.Dispose() }; $machine.Dispose() }
+}
+
+function Set-Registration($View, $Path) {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $View)
+    $key = $machine.OpenSubKey($registration, $true)
+    try { $key.SetValue('', $Path, 'String') } finally { if ($key) { $key.Dispose() }; $machine.Dispose() }
+}
+
+function Assert-Plugin($Path, $Root, $Hash) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    if ([IO.Path]::GetFileName($Path) -ne $name -or [IO.Path]::GetDirectoryName($parent) -ne $Root -or
+        [IO.Path]::GetFileName($parent) -notmatch '^msime_v[0-9][0-9A-Za-z_.-]*$') {
+        throw "Not a versioned Metasequoia plug-in: $Path"
+    }
+    foreach ($part in (Split-Path -Parent $Root), $Root, $parent, $Path) {
+        if ((Get-Item -LiteralPath $part).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unexpected link: $part"
+        }
+    }
+    if ($Hash -and (Get-FileHash -LiteralPath $Path).Hash -ne $Hash) { throw "Unexpected SHA256: $Path" }
+}
+
+$changes = @(foreach ($arch in 'x64','Win32') {
+    $view = if ($arch -eq 'x64') { 'Registry64' } else { 'Registry32' }
+    $system = if ($arch -eq 'x64') { 'System' } else { 'SystemX86' }
+    $current = Get-Registration $view
+    $root = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($current))
+    # Discover the actual path from the existing registration. Limit writes to the
+    # product subdirectory defined by the official installer, never an arbitrary path.
+    if ($root -ne (Join-Path ([Environment]::GetFolderPath($system)) 'IME\MetasequoiaIME')) {
+        throw "Unexpected Metasequoia IME location: $root"
+    }
+    Assert-Plugin $current $root
+    $oldHash = (Get-FileHash -LiteralPath $current).Hash
+    $source = Join-Path $PSScriptRoot "$arch\$name"
+    $target = Join-Path $root "$folder\$name"
+    $previous = Join-Path $root "$folder\previous.json"
+    if ($Rollback) {
+        if ($current -ne $target -or $oldHash -ne $hashes[$arch]) { throw "Not running this package: $arch" }
+        $saved = Get-Content -LiteralPath $previous -Raw | ConvertFrom-Json
+        if ($saved.Hash -notmatch '^[A-F0-9]{64}$') { throw 'Invalid rollback metadata.' }
+        $target = $saved.Path
+        Assert-Plugin $target $root $saved.Hash
+    } else {
+        if ((Get-FileHash -LiteralPath $source).Hash -ne $hashes[$arch] -or
+            (Get-Item -LiteralPath $source).VersionInfo.FileVersion -ne $version) {
+            throw "Wrong package file: $source"
+        }
+        if (Test-Path -LiteralPath $target) { Assert-Plugin $target $root $hashes[$arch] }
+    }
+    Write-Host "Metasequoia $arch : $current -> $target"
+    [pscustomobject]@{ Arch=$arch; Root=$root; View=$view; Current=$current; Hash=$oldHash;
+                       Source=$source; Target=$target; Previous=$previous }
+})
+if (!$Apply -and !$Rollback) { Write-Host 'Check only. No installation changes.'; return }
+if (!@($changes | Where-Object { $_.Current -ne $_.Target }).Count) { return }
+if (@($changes | Where-Object { $_.Current -eq $_.Target }).Count) { throw 'Mixed registrations; inspect both paths first.' }
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $action = if ($Apply) { '-Apply' } else { '-Rollback' }
+    $argsLine = '-NoProfile -NonInteractive -File "' + $PSCommandPath + '" ' + $action
+    $proc = Start-Process "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList $argsLine -PassThru -Wait
+    if ($proc.ExitCode) { throw 'Plug-in switch failed. Check both registrations.' }
+} else {
+    # Stage and verify BOTH architectures before changing either registration. Leave old DLLs in place.
+    foreach ($file in $changes) {
+        if (!$Apply) { break }
+        $dir = Split-Path -Parent $file.Target
+        if (!(Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            [IO.File]::Copy($file.Source, $file.Target, $false)
+            @{ Path=$file.Current; Hash=$file.Hash } | ConvertTo-Json | Set-Content -LiteralPath $file.Previous -Encoding UTF8
+        }
+        Assert-Plugin $file.Target $file.Root $hashes[$file.Arch]
+        $saved = Get-Content -LiteralPath $file.Previous -Raw | ConvertFrom-Json
+        if ($saved.Path -ne $file.Current -or $saved.Hash -ne $file.Hash) { throw 'Build a new revision to preserve rollback.' }
+    }
+    $switched = @()
+    try {
+        foreach ($file in $changes) {
+            if ((Get-Registration $file.View) -ne $file.Current) { throw 'Registration changed.' }
+            Set-Registration $file.View $file.Target
+            $switched += $file
+            if ((Get-Registration $file.View) -ne $file.Target) { throw 'Registration failed.' }
+        }
+    } catch {
+        foreach ($file in $switched) { Set-Registration $file.View $file.Current }
+        throw
+    }
+}
+foreach ($file in $changes) {
+    if ((Get-Registration $file.View) -ne $file.Target) { throw "Verify $($file.Arch) registration." }
+}
+Write-Host 'Metasequoia plug-in switched. Fully restart Steam and the game.'

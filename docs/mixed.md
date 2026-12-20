@@ -30,6 +30,23 @@
 
 在 fork 的 **Actions → Mixed pinyin → Run workflow** 选择 `mixed`。Windows 任务检出当前源码和子模块，读取本分支历史中最近的正式版标签，运行输入会话测试、构建 Server 并生成 `msime-…-x64` 安装包。产物在该次运行的 Artifacts 下载。手动构建不会发布 Release 或修改上游。若 Actions 已过期，重新运行即可。
 
+## 本地迭代水杉输入法插件（WSL）
+
+这里的 **TSF 是微软的文本服务框架，TIP 是接入该框架的水杉插件**。以下流程只构建水杉自己的 `MetasequoiaImeTsf.dll`，不修改 Windows TSF、Steam、游戏、Server、设置程序或输入法配置。这是未签名的开发构建，不是发版或完整安装包。
+
+1. **准备一次**：Windows x64 已通过官方安装器安装同基础版本的水杉，两套插件都已注册。使用可互操作的 x86-64 WSL、`uv`、Git（含正式版标签）、`curl`、`tar`、`xz`、`dpkg-deb`、可访问 GitHub API 的 `gh`。以普通用户运行。请先确认自己信任工作树的源码，脚本包含未提交改动。
+2. **构建、测试、只读预检**：在仓库根目录执行以下命令。`17` 是文件版本第四段，下一次交付可改为 `18`。前三段与 `mixed.yml` 相同，来自当前历史最近的正式版标签。
+
+   ```bash
+   uv run --script scripts/mixed/tip-wsl/build.py 17
+   ```
+
+   首次下载并校验 [工具与 SDK 摘要](../scripts/mixed/tip-wsl/downloads.txt)。LLVM-MinGW 兼容处理和版本写入都在用户缓存的源码副本进行，不修改工作树。Ninja 按依赖增量构建，仍每次运行两套 Windows 测试、DLL 加载检查和 x86 异常保护测试。工具和中间产物在 `${XDG_CACHE_HOME:-$HOME/.cache}/msime-mixed/tip-20261215/`。需要完全重建时，另设一个空的 `XDG_CACHE_HOME` 再运行。构建或预检失败时先修复，不要安装旧包。
+3. **需要实测才安装**：脚本将两套 DLL 和带 SHA256 的 `Switch-Tip.ps1` 放在 Windows 当前用户的本地应用数据目录下 `msime-mixed\tip-<版本>-<摘要>\`。不带参数运行该 PowerShell 脚本只检查。核对输出的两条路径、版本和来源，退出受测应用，确认要系统范围切换时才执行构建末尾打印的 **`-Apply`** 命令并允许管理员提示。
+4. **验证或回滚**：重新启动受测应用。回滚时对同一份 `Switch-Tip.ps1` 将 `-Apply` 换成 **`-Rollback`**，然后重启受测应用。保留这个包和原版本目录。切换不会卸载旧进程中已经加载的 DLL。
+
+脚本从水杉 CLSID 的 64 位和 32 位注册视图读取原插件路径，与 Windows 查询到的[官方安装布局](../installer/msime_setup.iss#L58-L59)交叉校验。非标准目录、重解析点或摘要不符时停止。安装时为两套插件新建版本目录，保留旧 DLL 和回滚信息；两套都就绪后才切换水杉自己的 `InprocServer32`。第二套切换失败时尝试恢复第一套。回滚拒绝覆盖之后安装的其他版本。不要把注册路径改到用户可写的构建目录。
+
 ## 本地评测
 
 `bench-mixed` 是单独的评测工具。把 `msime.db`、`dict_pinyin.dat`、`sentence-model.safetensors`、`sc.lm` 和 `wanxiang-lts-zh-hans.gram` 复制到同一个 `data` 目录，在里面新建空的 `user` 子目录。评测工具在 `data` 根目录查找可选的 `zh-chat.fast`，找到时加载字模型，移走时使用原有评分。使用副本，避免影响日常词库。输入文件是 UTF-8 TSV，带标题行，前三列依次为样例编号、分组和按键串。

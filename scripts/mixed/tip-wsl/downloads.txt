@@ -1,0 +1,7 @@
+7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be llvm.tar.xz https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz
+c084df80e2842bc57157e8def529f4ca6bc8743d005550b56a5ef96c9bc92f0f fmt.deb https://deb.debian.org/debian/pool/main/f/fmtlib/libfmt-dev_10.1.1+ds1-4_amd64.deb
+f488b670983255092e1ea7f859a99ff07d63da1c179c3fa00f6bbf047bd91a77 utfcpp.deb https://deb.debian.org/debian/pool/main/u/utfcpp/libutfcpp-dev_4.0.5-1_all.deb
+23e1585bc531b94bb89e892408a018cb2651a466015ec161fc08a36112d8e98a sdk/msctf.h repos/microsoft/win32metadata/contents/generation/WinSDK/RecompiledIdlHeaders/um/msctf.h?ref=f1ccbb0019072335b0142cc6d140127d203d034a
+8d5401a1cdec71a6d254b4e276c2fe7b8ec14b9f559d817173dbc4941abdc645 sdk/ctffunc.h repos/microsoft/win32metadata/contents/generation/WinSDK/RecompiledIdlHeaders/um/ctffunc.h?ref=f1ccbb0019072335b0142cc6d140127d203d034a
+5c7d7a9ee1981898fbc3fb19ea1390155341512716f7c28985f3e1af62776fbf sdk/ctfutb.h repos/microsoft/win32metadata/contents/generation/WinSDK/RecompiledIdlHeaders/um/ctfutb.h?ref=f1ccbb0019072335b0142cc6d140127d203d034a
+cc14d1901f55dfe4db847112694b522b4e574d8ba2a72b261168393dca74920d sdk/text-services.rs repos/microsoft/windows-rs/contents/crates/libs/windows/src/Windows/Win32/UI/TextServices/mod.rs?ref=1db473b25b925546ebda3d7e530f4db5fe6dc2ee
